@@ -61,6 +61,41 @@ enum ThreadPageContentPolicy {
         "continue in app"
     ]
 
+    /// 只用于识别“纯引导页”的页面骨架词。只要移除引导语后仍有正文语义字符，
+    /// 就保持当前页面，避免将讨论 App 的短帖子误判为受限。
+    private static let guidanceScaffoldingPhrases = [
+        "百度贴吧",
+        "贴吧",
+        "app",
+        "查看完整内容",
+        "完整内容",
+        "完整",
+        "内容",
+        "立即",
+        "请",
+        "在",
+        "内",
+        "打开",
+        "下载",
+        "前往",
+        "去",
+        "查看",
+        "open",
+        "baidu",
+        "tieba",
+        "the",
+        "to",
+        "continue",
+        "in",
+        "download",
+        "get",
+        "view",
+        "this",
+        "thread",
+        "please",
+        "now"
+    ]
+
     static func decision(for visibleText: String?) -> ThreadPageContentDecision {
         guard let visibleText else {
             return .unknown
@@ -77,7 +112,7 @@ enum ThreadPageContentPolicy {
         }
 
         var remainingText = lowercasedText
-        for phrase in guidancePhrases {
+        for phrase in guidancePhrases + guidanceScaffoldingPhrases {
             remainingText = remainingText.replacingOccurrences(of: phrase, with: " ")
         }
 
@@ -85,7 +120,7 @@ enum ThreadPageContentPolicy {
             CharacterSet.alphanumerics.contains($0) || $0.properties.isIdeographic
         }.count
 
-        return contentCharacters < 48 ? .restricted : .readable
+        return contentCharacters == 0 ? .restricted : .readable
     }
 
     private static func normalized(_ text: String) -> String {

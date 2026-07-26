@@ -137,6 +137,13 @@ struct HotFeedModelTests {
     }
 
     @Test
+    func pageContentPolicyKeepsShortPostsThatDiscussOpeningTheAppReadable() {
+        let visibleText = "我觉得打开百度贴吧 App 后，广告反而更多。"
+
+        #expect(ThreadPageContentPolicy.decision(for: visibleText) == .readable)
+    }
+
+    @Test
     func pageContentPolicyRestrictsEmptyPagesButKeepsUnknownEvaluationFailuresOpen() {
         #expect(ThreadPageContentPolicy.decision(for: "  \n\t ") == .restricted)
         #expect(ThreadPageContentPolicy.decision(for: nil) == .unknown)
