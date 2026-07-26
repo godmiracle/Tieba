@@ -115,6 +115,38 @@ struct HotFeedModelTests {
         )
     }
 
+    @Test(arguments: [
+        "打开百度贴吧 App 查看完整内容",
+        "请在 App 内打开，立即下载百度贴吧",
+        "Open Baidu Tieba to continue in app",
+        "Download the app to view this thread"
+    ])
+    func pageContentPolicyRestrictsAppDownloadGuidance(_ visibleText: String) {
+        #expect(ThreadPageContentPolicy.decision(for: visibleText) == .restricted)
+    }
+
+    @Test
+    func pageContentPolicyKeepsPostsThatMentionTheAppAlongsideReadableContent() {
+        let visibleText = """
+        这个帖子讨论了移动端体验。有人提到可以打开百度贴吧 App 对比通知行为，
+        但这里还有完整的正文、问题背景、不同机型的复现步骤和多个用户的回复。
+        阅读器应继续显示这些帖子内容，而不是把普通讨论误判为下载引导页面。
+        """
+
+        #expect(ThreadPageContentPolicy.decision(for: visibleText) == .readable)
+    }
+
+    @Test
+    func pageContentPolicyRestrictsEmptyPagesButKeepsUnknownEvaluationFailuresOpen() {
+        #expect(ThreadPageContentPolicy.decision(for: "  \n\t ") == .restricted)
+        #expect(ThreadPageContentPolicy.decision(for: nil) == .unknown)
+    }
+
+    @Test
+    func pageContentPolicyKeepsOrdinaryShortPostsReadable() {
+        #expect(ThreadPageContentPolicy.decision(for: "今天的热门话题挺有意思。") == .readable)
+    }
+
     private func makeTopic(id: String, rank: Int) -> HotTopic {
         HotTopic(
             id: id,
