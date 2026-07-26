@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import WebKit
 @testable import Tieba
 
 @MainActor
@@ -206,6 +207,43 @@ struct HotFeedModelTests {
         #expect(!ThreadContentExtractor.isAllowedImageURL(URL(string: rawURL)!))
     }
 
+    @Test
+    func contentExtractionScriptParsesAnonymousDOMFixture() async throws {
+        let webView = WKWebView(frame: .zero)
+        let navigation = FixtureNavigationDelegate()
+        webView.navigationDelegate = navigation
+        webView.loadHTMLString(try fixtureHTML(), baseURL: URL(string: "https://tieba.baidu.com/p/fixture")!)
+        try await navigation.waitForFinish()
+
+        let rawJSON = try #require(
+            try await webView.evaluateJavaScript(ThreadContentExtractor.script) as? String
+        )
+        let detail = try ThreadContentExtractor.detail(from: rawJSON, fallbackTitle: "摘要标题")
+
+        #expect(detail.title == "匿名化帖子标题")
+        #expect(detail.floors.map(\.id) == ["10001", "10002"])
+        #expect(detail.floors.map(\.authorName) == ["匿名楼主", "匿名回复者"])
+        #expect(detail.floors.map(\.floorLabel) == ["1楼", "2楼"])
+        #expect(detail.floors.map(\.timestamp) == ["2026-07-27", "2026-07-28"])
+        #expect(detail.floors.map(\.body) == ["第一段匿名正文。", "第二段匿名正文。"])
+        #expect(
+            detail.floors[0].imageURLs.map(\.absoluteString) == [
+                "https://tiebapic.baidu.com/fixture/first.jpg",
+                "https://tb.himg.baidu.com/fixture/second.jpg"
+            ]
+        )
+    }
+
+    private func fixtureHTML() throws -> String {
+        let fixtureURL = try #require(
+            Bundle(for: FixtureBundleMarker.self).url(
+                forResource: "ThreadContentFixture",
+                withExtension: "html"
+            )
+        )
+        return try String(contentsOf: fixtureURL, encoding: .utf8)
+    }
+
     private func makeTopic(id: String, rank: Int) -> HotTopic {
         HotTopic(
             id: id,
@@ -256,4 +294,41 @@ private final class MockHotFeedService: HotFeedServing, @unchecked Sendable {
 
 private enum TestError: Error {
     case offline
+}
+
+private final class FixtureBundleMarker {}
+
+@MainActor
+private final class FixtureNavigationDelegate: NSObject, WKNavigationDelegate {
+    private var result: Result<Void, Error>?
+    private var continuation: CheckedContinuation<Void, Error>?
+
+    func waitForFinish() async throws {
+        if let result {
+            return try result.get()
+        }
+
+        try await withCheckedThrowingContinuation { continuation in
+            self.continuation = continuation
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
+        finish(.success(()))
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?, withError error: Error) {
+        finish(.failure(error))
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: Error) {
+        finish(.failure(error))
+    }
+
+    private func finish(_ result: Result<Void, Error>) {
+        self.result = result
+        guard let continuation else { return }
+        self.continuation = nil
+        continuation.resume(with: result)
+    }
 }

@@ -12,6 +12,18 @@ enum ThreadContentExtractor {
       const maxImages = 8;
       const maxTextLength = 6000;
       const normalize = (value) => (value || '').replace(/\s+/g, ' ').trim();
+      const isNonContentNode = (node) => Boolean(node && node.closest([
+        'nav',
+        'header',
+        'footer',
+        '[role="navigation"]',
+        '.app-download',
+        '.download-app',
+        '.ad',
+        '.advertisement',
+        '[data-ad]',
+        '[data-advertisement]'
+      ].join(',')));
       const firstText = (root, selectors) => {
         for (const selector of selectors) {
           const node = root.querySelector(selector);
@@ -30,9 +42,11 @@ enum ThreadContentExtractor {
       const floors = [];
       for (const root of candidates) {
         if (floors.length >= maxFloors) break;
+        if (isNonContentNode(root)) continue;
         const content = root.matches('.d_post_content')
           ? root
           : root.querySelector('.d_post_content, .j_d_post_content, [data-field] .d_post_content');
+        if (isNonContentNode(content)) continue;
         const body = normalize(content && content.innerText).slice(0, maxTextLength);
         if (body.length < 2) continue;
 
