@@ -154,6 +154,58 @@ struct HotFeedModelTests {
         #expect(ThreadPageContentPolicy.decision(for: "今天的热门话题挺有意思。") == .readable)
     }
 
+    @Test
+    func contentExtractorBuildsNativeDetailAndDropsUnsafeImages() throws {
+        let fixture = """
+        {"title":"原生标题","floors":[
+          {"id":"100","authorName":"楼主","timestamp":"2026-07-27","floorLabel":"1楼","body":"  第一段\\n正文  ","imageURLs":["https://tiebapic.baidu.com/a.jpg","http://tieba.baidu.com/insecure.jpg","https://example.com/unsafe.jpg"]},
+          {"id":"101","authorName":"回复者","timestamp":null,"floorLabel":"2楼","body":"第二段正文","imageURLs":[]}
+        ]}
+        """
+
+        let detail = try ThreadContentExtractor.detail(from: fixture, fallbackTitle: "摘要标题")
+
+        #expect(detail.title == "原生标题")
+        #expect(detail.floors.count == 2)
+        #expect(detail.floors[0].body == "第一段 正文")
+        #expect(detail.floors[0].imageURLs.map(\.host) == ["tiebapic.baidu.com"])
+    }
+
+    @Test(arguments: [
+        "{\"title\":\"无内容\",\"floors\":[]}",
+        "{\"title\":\"无内容\",\"floors\":[{\"id\":\"1\",\"body\":\" \",\"imageURLs\":[]}] }"
+    ])
+    func contentExtractorRejectsEmptyPublicContent(_ fixture: String) {
+        #expect(throws: ThreadContentExtractionError.noReadableFloors) {
+            try ThreadContentExtractor.detail(from: fixture, fallbackTitle: "摘要标题")
+        }
+    }
+
+    @Test
+    func contentExtractorRejectsMalformedJSON() {
+        #expect(throws: ThreadContentExtractionError.invalidPayload) {
+            try ThreadContentExtractor.detail(from: "not-json", fallbackTitle: "摘要标题")
+        }
+    }
+
+    @Test(arguments: [
+        "https://tieba.baidu.com/image.jpg",
+        "https://tiebapic.baidu.com/image.jpg",
+        "https://img.baidu.com/image.jpg"
+    ])
+    func contentExtractorAllowsHTTPSBaiduMedia(_ rawURL: String) {
+        #expect(ThreadContentExtractor.isAllowedImageURL(URL(string: rawURL)!))
+    }
+
+    @Test(arguments: [
+        "http://tiebapic.baidu.com/image.jpg",
+        "https://example.com/image.jpg",
+        "baidutieba://image"
+    ])
+    func contentExtractorBlocksUnsafeMedia(_ rawURL: String) {
+        #expect(!ThreadContentExtractor.isAllowedImageURL(URL(string: rawURL)!))
+    }
+
     private func makeTopic(id: String, rank: Int) -> HotTopic {
         HotTopic(
             id: id,

@@ -85,6 +85,7 @@ struct HotFeedView: View {
                     NavigationLink(value: thread) {
                         ThreadRow(thread: thread)
                     }
+                    .accessibilityIdentifier("thread-row-\(thread.id)")
                 }
             } header: {
                 if let topic = model.selectedTopic {

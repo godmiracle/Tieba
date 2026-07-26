@@ -32,3 +32,17 @@ enum FeedLoadState: Equatable {
     case empty
     case failed(String)
 }
+
+struct ThreadDetail: Equatable, Sendable {
+    let title: String
+    let floors: [ThreadFloor]
+}
+
+struct ThreadFloor: Identifiable, Equatable, Sendable {
+    let id: String
+    let authorName: String?
+    let timestamp: String?
+    let floorLabel: String?
+    let body: String
+    let imageURLs: [URL]
+}

@@ -4,56 +4,32 @@ import WebKit
 struct ThreadWebView: View {
     let thread: ThreadSummary
     @Environment(\.openURL) private var openURL
-    @State private var loadState = WebLoadState.loading
+    @State private var state = ThreadReaderState.loading
     @State private var reloadToken = UUID()
 
     var body: some View {
-        ZStack {
-            EmbeddedWebView(
-                url: thread.webURL,
-                reloadToken: reloadToken,
-                loadState: $loadState
-            )
-            .ignoresSafeArea(edges: .bottom)
-
-            if loadState == .loading {
-                ProgressView("正在打开帖子…")
-                    .padding()
-                    .background(.regularMaterial, in: .rect(cornerRadius: 16))
-            } else if loadState == .failed {
-                ContentUnavailableView {
-                    Label("帖子网页加载失败", systemImage: "exclamationmark.icloud")
-                } description: {
-                    Text("贴吧可能暂时不可用，或要求在浏览器中继续访问。")
-                } actions: {
-                    Button("重试") {
-                        loadState = .loading
-                        reloadToken = UUID()
+        Group {
+            switch state {
+            case .loading:
+                ThreadReaderLoadingView()
+                    .accessibilityIdentifier("native-thread-loading")
+                    .overlay {
+                        ThreadContentLoader(
+                            url: thread.webURL,
+                            fallbackTitle: thread.title,
+                            reloadToken: reloadToken,
+                            state: $state
+                        )
+                        .frame(width: 1, height: 1)
+                        .opacity(0.01)
+                        .accessibilityHidden(true)
                     }
-                    .buttonStyle(.borderedProminent)
-
-                    Button("在 Safari 中打开") {
-                        openURL(thread.webURL)
-                    }
-                }
-                .background(.background)
-            } else if loadState == .restricted {
-                ContentUnavailableView {
-                    Label("此帖子需要在其他环境中打开", systemImage: "hand.raised")
-                } description: {
-                    Text("网页没有提供可阅读的帖子内容。为保护你的选择，应用没有自动打开贴吧 App 或下载页面。")
-                } actions: {
-                    Button("重试") {
-                        loadState = .loading
-                        reloadToken = UUID()
-                    }
-                    .buttonStyle(.borderedProminent)
-
-                    Button("在 Safari 中打开") {
-                        openURL(thread.webURL)
-                    }
-                }
-                .background(.background)
+            case .loaded(let detail):
+                NativeThreadDetailView(detail: detail)
+                    .accessibilityIdentifier("native-thread-detail")
+            case .empty, .failed:
+                unavailableView
+                    .accessibilityIdentifier("native-thread-unavailable")
             }
         }
         .navigationTitle(thread.forumName + "吧")
@@ -66,127 +42,233 @@ struct ThreadWebView: View {
             }
         }
     }
+
+    private var unavailableView: some View {
+        ContentUnavailableView {
+            Label(
+                state == .empty ? "暂时无法提取公开内容" : "帖子内容加载失败",
+                systemImage: state == .empty ? "doc.text.magnifyingglass" : "exclamationmark.icloud"
+            )
+        } description: {
+            Text("应用不会展示完整网页，也不会自动打开贴吧 App 或下载页面。")
+        } actions: {
+            Button("重试") {
+                state = .loading
+                reloadToken = UUID()
+            }
+            .buttonStyle(.borderedProminent)
+
+            Button("在 Safari 中打开") {
+                openURL(thread.webURL)
+            }
+        }
+    }
 }
 
-private enum WebLoadState: Equatable {
+private enum ThreadReaderState: Equatable {
     case loading
-    case loaded
+    case loaded(ThreadDetail)
+    case empty
     case failed
-    case restricted
 }
 
-private struct EmbeddedWebView: UIViewRepresentable {
+private struct ThreadReaderLoadingView: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(.tertiary)
+                    .frame(height: 30)
+                ForEach(0..<3, id: \.self) { _ in
+                    VStack(alignment: .leading, spacing: 10) {
+                        RoundedRectangle(cornerRadius: 6).fill(.tertiary).frame(width: 140, height: 14)
+                        RoundedRectangle(cornerRadius: 6).fill(.tertiary).frame(height: 18)
+                        RoundedRectangle(cornerRadius: 6).fill(.tertiary).frame(height: 18)
+                    }
+                    .padding()
+                    .background(.regularMaterial, in: .rect(cornerRadius: 20))
+                }
+            }
+            .padding()
+        }
+        .redacted(reason: .placeholder)
+        .overlay { ProgressView("正在提取帖子内容…") }
+        .accessibilityLabel("正在提取帖子内容")
+    }
+}
+
+private struct NativeThreadDetailView: View {
+    let detail: ThreadDetail
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                Text(detail.title)
+                    .font(.title2.weight(.bold))
+                    .textSelection(.enabled)
+
+                ForEach(detail.floors) { floor in
+                    ThreadFloorView(floor: floor)
+                }
+            }
+            .padding()
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .accessibilityIdentifier("native-thread-content")
+    }
+}
+
+private struct ThreadFloorView: View {
+    let floor: ThreadFloor
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(floor.authorName ?? "匿名用户")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if let floorLabel = floor.floorLabel {
+                    Text(floorLabel)
+                }
+                if let timestamp = floor.timestamp {
+                    Text(timestamp)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+            Text(floor.body)
+                .font(.body)
+                .textSelection(.enabled)
+
+            ForEach(floor.imageURLs, id: \.self) { url in
+                AsyncImage(url: url) { image in
+                    image.resizable().scaledToFit()
+                } placeholder: {
+                    ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+                }
+                .clipShape(.rect(cornerRadius: 14))
+                .accessibilityLabel("帖子图片")
+            }
+        }
+        .padding()
+        .background(.regularMaterial, in: .rect(cornerRadius: 20))
+        .accessibilityElement(children: .contain)
+    }
+}
+
+private struct ThreadContentLoader: UIViewRepresentable {
     let url: URL
+    let fallbackTitle: String
     let reloadToken: UUID
-    @Binding var loadState: WebLoadState
+    @Binding var state: ThreadReaderState
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(loadState: $loadState)
+        Coordinator(fallbackTitle: fallbackTitle, state: $state)
     }
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
+        configuration.websiteDataStore = .nonPersistent()
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
-        webView.allowsBackForwardNavigationGestures = true
-        webView.scrollView.contentInsetAdjustmentBehavior = .automatic
-        load(webView)
+        DispatchQueue.main.async {
+            context.coordinator.load(url, in: webView)
+        }
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         guard context.coordinator.reloadToken != reloadToken else { return }
         context.coordinator.reloadToken = reloadToken
-        load(webView)
-    }
-
-    private func load(_ webView: WKWebView) {
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 30
-        request.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
-        webView.load(request)
+        DispatchQueue.main.async {
+            context.coordinator.load(url, in: webView)
+        }
     }
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-        @Binding private var loadState: WebLoadState
+        let fallbackTitle: String
+        @Binding private var state: ThreadReaderState
         var reloadToken: UUID?
         private var navigationGeneration = 0
+        private var timeoutWorkItem: DispatchWorkItem?
 
-        init(loadState: Binding<WebLoadState>) {
-            _loadState = loadState
+        init(fallbackTitle: String, state: Binding<ThreadReaderState>) {
+            self.fallbackTitle = fallbackTitle
+            _state = state
+        }
+
+        func load(_ url: URL, in webView: WKWebView) {
+            navigationGeneration += 1
+            let generation = navigationGeneration
+            state = .loading
+            timeoutWorkItem?.cancel()
+
+            let timeout = DispatchWorkItem { [weak self, weak webView] in
+                guard let self, self.navigationGeneration == generation else { return }
+                webView?.stopLoading()
+                self.state = .failed
+            }
+            timeoutWorkItem = timeout
+            DispatchQueue.main.asyncAfter(deadline: .now() + 35, execute: timeout)
+
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 30
+            request.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
+            webView.load(request)
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
-            navigationGeneration += 1
-            loadState = .loading
+            state = .loading
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
-            loadState = .loaded
             let finishedGeneration = navigationGeneration
-            webView.evaluateJavaScript("document.body ? document.body.innerText.slice(0, 4096) : ''") { [weak self] result, error in
-                guard
-                    let self,
-                    error == nil,
-                    finishedGeneration == self.navigationGeneration,
-                    let visibleText = result as? String
-                else {
+            webView.evaluateJavaScript(ThreadContentExtractor.script) { [weak self] result, error in
+                guard let self, finishedGeneration == self.navigationGeneration else { return }
+                self.timeoutWorkItem?.cancel()
+                guard error == nil, let rawJSON = result as? String else {
+                    self.state = .failed
                     return
                 }
 
-                if ThreadPageContentPolicy.decision(for: visibleText) == .restricted {
-                    self.loadState = .restricted
+                do {
+                    self.state = .loaded(try ThreadContentExtractor.detail(from: rawJSON, fallbackTitle: self.fallbackTitle))
+                } catch ThreadContentExtractionError.noReadableFloors {
+                    self.state = .empty
+                } catch {
+                    self.state = .failed
                 }
             }
         }
 
-        func webView(
-            _ webView: WKWebView,
-            didFail navigation: WKNavigation?,
-            withError error: Error
-        ) {
-            loadState = .failed
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: Error) {
+            timeoutWorkItem?.cancel()
+            state = .failed
         }
 
-        func webView(
-            _ webView: WKWebView,
-            didFailProvisionalNavigation navigation: WKNavigation?,
-            withError error: Error
-        ) {
-            loadState = .failed
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?, withError error: Error) {
+            timeoutWorkItem?.cancel()
+            state = .failed
         }
 
-        func webView(
-            _ webView: WKWebView,
-            decidePolicyFor navigationAction: WKNavigationAction,
-            decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
-        ) {
-            let decision = ThreadNavigationPolicy.decision(
-                for: navigationAction.request.url,
-                opensNewWindow: navigationAction.targetFrame == nil,
-                isDownload: navigationAction.shouldPerformDownload
-            )
-
-            switch decision {
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+            switch ThreadNavigationPolicy.decision(for: navigationAction.request.url, opensNewWindow: navigationAction.targetFrame == nil, isDownload: navigationAction.shouldPerformDownload) {
             case .allowInCurrentWindow:
                 decisionHandler(.allow)
             case .loadInCurrentWindow:
-                webView.load(navigationAction.request)
+                if let url = navigationAction.request.url {
+                    load(url, in: webView)
+                }
                 decisionHandler(.cancel)
             case .block:
                 decisionHandler(.cancel)
             }
         }
 
-        func webView(
-            _ webView: WKWebView,
-            createWebViewWith configuration: WKWebViewConfiguration,
-            for navigationAction: WKNavigationAction,
-            windowFeatures: WKWindowFeatures
-        ) -> WKWebView? {
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
             nil
         }
     }

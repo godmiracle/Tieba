@@ -23,14 +23,25 @@ final class TiebaUITests: XCTestCase {
     }
 
     @MainActor
-    func testExample() throws {
-        // UI tests must launch the application that they test.
+    func testLiveThreadReaderShowsOnlyNativeSurface() throws {
         let app = XCUIApplication()
         app.launch()
 
-        // Use XCTAssert and related functions to verify your tests produce the correct results.
-        // XCUIAutomation Documentation
-        // https://developer.apple.com/documentation/xcuiautomation
+        let threadRow = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "thread-row-"))
+            .firstMatch
+        XCTAssertTrue(threadRow.waitForExistence(timeout: 20), "热门流没有提供可打开的帖子")
+        threadRow.tap()
+
+        let nativeOutcome = app.descendants(matching: .any)
+            .matching(NSPredicate(
+                format: "identifier == %@ OR identifier == %@",
+                "native-thread-detail",
+                "native-thread-unavailable"
+            ))
+            .firstMatch
+        XCTAssertTrue(nativeOutcome.waitForExistence(timeout: 40), "帖子详情未收敛为原生内容或原生失败状态")
+        XCTAssertFalse(app.webViews.firstMatch.exists, "帖子详情不应展示完整网页")
     }
 
     @MainActor
