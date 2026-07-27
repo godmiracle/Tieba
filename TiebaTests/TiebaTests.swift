@@ -179,6 +179,81 @@ struct HotFeedModelTests {
     }
 
     @Test
+    func webReaderAcceptsAThreadSummaryURL() {
+        let thread = makeThread(id: 123456)
+
+        #expect(ThreadNavigationPolicy.isAllowedThreadURL(thread.webURL))
+    }
+
+    @Test(arguments: [
+        "baidutieba://open?tid=123456",
+        "itms-apps://itunes.apple.com/app/id123456",
+        "https://apps.apple.com/app/id123456",
+        "http://tieba.baidu.com/p/123456",
+        "https://tieba.baidu.com/f?kw=test",
+        "https://c.tieba.baidu.com/p/123456",
+        "https://tieba.baidu.com/p/not-a-number"
+    ])
+    func webReaderRejectsUnsafeOrNonThreadURLs(_ rawURL: String) {
+        #expect(!ThreadNavigationPolicy.isAllowedThreadURL(URL(string: rawURL)!))
+    }
+
+    @Test
+    func webReadingRulesOnlyTargetAdvertisingAndAnalyticsResources() {
+        let rules = ThreadWebReadingConfiguration.contentRuleJSON
+
+        #expect(rules.contains("hm\\\\.baidu"))
+        #expect(rules.contains("tongji\\\\.baidu"))
+        #expect(rules.contains("cpro\\\\.baidu"))
+        #expect(rules.contains("pos\\\\.baidu"))
+        #expect(!rules.contains("tieba.baidu.com"))
+        #expect(!rules.contains("tiebapic.baidu.com"))
+        #expect(!rules.contains("document\""))
+    }
+
+    @Test
+    func webReadingRulesCompileInWebKit() async {
+        let result: Result<WKContentRuleList, Error> = await withCheckedContinuation { continuation in
+            ThreadWebReadingConfiguration.contentRuleList { list, error in
+                if let list {
+                    continuation.resume(returning: .success(list))
+                } else {
+                    continuation.resume(returning: .failure(error ?? ThreadWebRuleCompilationError.unknown))
+                }
+            }
+        }
+
+        switch result {
+        case .success:
+            break
+        case .failure(let error):
+            Issue.record("WKContentRuleList 编译失败：\(error.localizedDescription)")
+        }
+    }
+
+    @Test
+    func webReadingScriptIsDocumentEndMainFrameOnlyAndIdempotent() {
+        let script = ThreadWebReadingConfiguration.makeReaderScript()
+
+        #expect(script.injectionTime == .atDocumentEnd)
+        #expect(script.isForMainFrameOnly)
+        #expect(ThreadWebReadingConfiguration.readerScriptSource.contains("tieba-reader-style-v1"))
+        #expect(ThreadWebReadingConfiguration.readerScriptSource.contains("getElementById"))
+        #expect(!ThreadWebReadingConfiguration.readerScriptSource.localizedCaseInsensitiveContains("fetch("))
+        #expect(!ThreadWebReadingConfiguration.readerScriptSource.localizedCaseInsensitiveContains("xmlhttprequest"))
+        #expect(!ThreadWebReadingConfiguration.readerScriptSource.localizedCaseInsensitiveContains("cookie"))
+        #expect(!ThreadWebReadingConfiguration.readerScriptSource.localizedCaseInsensitiveContains(".click("))
+    }
+
+    @Test
+    func webReadingPageSignalsKeepUnknownOpenButRestrictKnownRestrictedPage() {
+        #expect(ThreadWebPageSignal.fromJavaScriptResult("reader") == .reader)
+        #expect(ThreadWebPageSignal.fromJavaScriptResult("restricted") == .restricted)
+        #expect(ThreadWebPageSignal.fromJavaScriptResult("anything else") == .unknown)
+        #expect(ThreadWebPageSignal.fromJavaScriptResult(nil) == .unknown)
+    }
+
+    @Test
     func navigationPolicyAllowsTiebaHTTPSInCurrentWindow() {
         let url = URL(string: "https://tieba.baidu.com/p/123456?see_lz=0")
 
@@ -345,6 +420,34 @@ struct HotFeedModelTests {
         )
     }
 
+#if DEBUG
+    @Test
+    func DOMDiagnosticKeepsOnlyStructuralStatistics() async throws {
+        let webView = WKWebView(frame: .zero)
+        let navigation = FixtureNavigationDelegate()
+        webView.navigationDelegate = navigation
+        webView.loadHTMLString(try fixtureHTML(), baseURL: URL(string: "https://tieba.baidu.com/p/fixture")!)
+        try await navigation.waitForFinish()
+
+        let rawJSON = try #require(
+            try await webView.evaluateJavaScript(ThreadContentExtractor.diagnosticScript) as? String
+        )
+        let diagnostic = try ThreadContentExtractor.diagnostic(from: rawJSON)
+        let summary = diagnostic.redactedSummary
+
+        #expect(diagnostic.documentTemplate == "https://tieba.baidu.com/p/:thread-id")
+        #expect((diagnostic.selectorCounts["legacyFloor"] ?? 0) >= 2)
+        #expect((diagnostic.selectorCounts["legacyContent"] ?? 0) >= 2)
+        #expect(diagnostic.titleLength > 0)
+        #expect(diagnostic.bodyTextLength > 0)
+        #expect(!summary.contains("第一段匿名正文"))
+        #expect(!summary.contains("匿名楼主"))
+        #expect(!summary.contains("fixture/first.jpg"))
+        #expect(!summary.localizedCaseInsensitiveContains("cookie"))
+        #expect(!summary.localizedCaseInsensitiveContains("<html"))
+    }
+#endif
+
     private func fixtureHTML() throws -> String {
         let fixtureURL = try #require(
             Bundle(for: FixtureBundleMarker.self).url(
@@ -379,21 +482,28 @@ struct HotFeedModelTests {
         _ data: Data,
         contentType: String = "application/json"
     ) async throws -> [HotTopic] {
-        FixtureURLProtocol.responseData = data
-        FixtureURLProtocol.responseHeaders = ["Content-Type": contentType]
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [FixtureURLProtocol.self]
+        FixtureURLProtocol.register(
+            data,
+            headers: ["Content-Type": contentType],
+            for: URL(string: "https://tieba.baidu.com/mo/q/hotMessage/list?fr=newwise")!
+        )
         let client = TiebaAPIClient(session: URLSession(configuration: configuration))
         return try await client.fetchTopics()
     }
 
     private func fetchFixtureThreads(_ data: Data) async throws -> [ThreadSummary] {
-        FixtureURLProtocol.responseData = data
-        FixtureURLProtocol.responseHeaders = ["Content-Type": "application/json"]
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [FixtureURLProtocol.self]
+        let topic = makeTopic(id: "fixture-topic", rank: 1)
+        FixtureURLProtocol.register(
+            data,
+            headers: ["Content-Type": "application/json"],
+            for: URL(string: "https://tieba.baidu.com/mo/q/hotMessage/thread?topic_id=fixture-topic&topic_name=%E8%AF%9D%E9%A2%98%201&yuren_rand=&pmy_topic_ext=&page=1&num=30&forum_id=")!
+        )
         let client = TiebaAPIClient(session: URLSession(configuration: configuration))
-        return try await client.fetchThreads(topic: makeTopic(id: "fixture-topic", rank: 1), page: 1)
+        return try await client.fetchThreads(topic: topic, page: 1)
     }
 
     private func makeTopic(id: String, rank: Int) -> HotTopic {
@@ -448,11 +558,380 @@ private enum TestError: Error {
     case offline
 }
 
+@MainActor
+@Suite(.serialized)
+struct TiebaReadOnlyServiceTests {
+    @Test
+    func mockServiceCoversAllAnonymousReadOnlyEndpoints() async throws {
+        let service = MockTiebaReadOnlyService.fixture()
+
+        let forum = try await service.fetchForumInfo(.init(forumName: "swift"))
+        let threads = try await service.fetchThreads(.init(forumName: "swift", page: 1, pageSize: 30))
+        let posts = try await service.fetchPosts(.init(threadID: 100, page: 1, pageSize: 30, onlyThreadAuthor: false))
+        let comments = try await service.fetchComments(.init(threadID: 100, postID: 200, page: 1))
+        let search = try await service.search(.init(
+            forumName: "swift",
+            query: "async",
+            page: 1,
+            pageSize: 20,
+            kind: .all,
+            onlyThread: false
+        ))
+
+        #expect(forum.name == "swift")
+        #expect(threads.threads.map(\.id) == [100])
+        #expect(posts.posts.map(\.plainText) == ["楼层正文"])
+        #expect(comments.comments.map { $0.fragments.plainText } == ["楼中楼评论"])
+        #expect(search.results.map(\.title) == ["搜索标题"])
+    }
+
+    @Test
+    func urlSessionClientUsesInjectedRequestBuilderAndJSONForumDecoder() async throws {
+        let responseData = Data("""
+        {
+          "error_code": 0,
+          "error_msg": "",
+          "forum": {
+            "id": 10,
+            "name": "swift",
+            "first_class": "技术",
+            "second_class": "编程",
+            "avatar": "http://tb.himg.baidu.com/avatar.jpg",
+            "slogan": "hello",
+            "member_num": 99,
+            "post_num": 1000,
+            "thread_num": 50,
+            "managers": []
+          }
+        }
+        """.utf8)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FixtureURLProtocol.self]
+        FixtureURLProtocol.register(
+            responseData,
+            headers: ["Content-Type": "application/json"],
+            for: URL(string: "https://example.test/tieba-read-only")!
+        )
+        let client = URLSessionTiebaReadOnlyClient(
+            session: URLSession(configuration: configuration),
+            requestBuilder: StaticReadOnlyRequestBuilder()
+        )
+
+        let forum = try await client.fetchForumInfo(.init(forumName: "swift"))
+
+        #expect(forum.id == 10)
+        #expect(forum.avatarURL?.scheme == "https")
+        #expect(forum.hasManagers)
+    }
+
+    @Test
+    func forumInfoDecodesAiotiebaJSONShape() throws {
+        let data = Data("""
+        {
+          "error_code": 0,
+          "error_msg": "",
+          "forum": {
+            "id": 1,
+            "name": "swift",
+            "first_class": "技术",
+            "second_class": "移动开发",
+            "avatar": "https://tb.himg.baidu.com/avatar.jpg",
+            "slogan": "SwiftUI",
+            "member_num": 12,
+            "post_num": 34,
+            "thread_num": 5
+          }
+        }
+        """.utf8)
+
+        let forum = try TiebaReadOnlyResponseDecoder().decodeForumInfo(from: data)
+
+        #expect(forum.name == "swift")
+        #expect(forum.memberCount == 12)
+        #expect(!forum.hasManagers)
+    }
+
+    @Test
+    func threadListDecodesSwiftProtobufFixture() throws {
+        let data = ProtoFixture.message(2, ProtoFixture.concat(
+            ProtoFixture.message(2, ProtoFixture.concat(
+                ProtoFixture.varint(1, 1),
+                ProtoFixture.string(2, "swift"),
+                ProtoFixture.varint(10, 7)
+            )),
+            ProtoFixture.message(4, ProtoFixture.concat(
+                ProtoFixture.varint(3, 1),
+                ProtoFixture.varint(6, 1)
+            )),
+            ProtoFixture.message(7, ProtoFixture.concat(
+                ProtoFixture.varint(1, 100),
+                ProtoFixture.string(3, "主题标题"),
+                ProtoFixture.varint(4, 8),
+                ProtoFixture.varint(5, 99),
+                ProtoFixture.message(18, ProtoFixture.string(4, "楼主")),
+                ProtoFixture.varint(27, 1),
+                ProtoFixture.string(28, "swift"),
+                ProtoFixture.message(142, ProtoFixture.string(2, "摘要"))
+            ))
+        ))
+
+        let page = try TiebaReadOnlyResponseDecoder().decodeThreadPage(from: data)
+
+        #expect(page.forum?.name == "swift")
+        #expect(page.page.hasMore)
+        #expect(page.threads[0].title == "主题标题")
+        #expect(page.threads[0].summary == "摘要")
+        #expect(page.threads[0].authorName == "楼主")
+    }
+
+    @Test
+    func postFloorsDecodeSwiftProtobufFixture() throws {
+        let data = ProtoFixture.message(2, ProtoFixture.concat(
+            ProtoFixture.message(2, ProtoFixture.concat(
+                ProtoFixture.varint(1, 1),
+                ProtoFixture.string(2, "swift")
+            )),
+            ProtoFixture.message(3, ProtoFixture.varint(3, 1)),
+            ProtoFixture.message(8, ProtoFixture.concat(
+                ProtoFixture.varint(1, 100),
+                ProtoFixture.string(3, "帖子标题")
+            )),
+            ProtoFixture.message(6, ProtoFixture.concat(
+                ProtoFixture.varint(1, 200),
+                ProtoFixture.varint(3, 2),
+                ProtoFixture.message(5, ProtoFixture.string(2, "楼层正文")),
+                ProtoFixture.message(5, ProtoFixture.concat(
+                    ProtoFixture.varint(1, 3),
+                    ProtoFixture.string(8, "http://tiebapic.baidu.com/a.jpg")
+                )),
+                ProtoFixture.varint(13, 3),
+                ProtoFixture.varint(19, 20),
+                ProtoFixture.message(23, ProtoFixture.string(4, "二楼")),
+                ProtoFixture.varint(46, 100)
+            ))
+        ))
+
+        let page = try TiebaReadOnlyResponseDecoder().decodePostPage(from: data)
+
+        #expect(page.thread?.title == "帖子标题")
+        #expect(page.posts[0].plainText == "楼层正文")
+        #expect(page.posts[0].commentCount == 3)
+        #expect(page.posts[0].fragments.contains(.image(URL(string: "https://tiebapic.baidu.com/a.jpg"))))
+    }
+
+    @Test
+    func floorCommentsDecodeSwiftProtobufFixture() throws {
+        let data = ProtoFixture.message(2, ProtoFixture.concat(
+            ProtoFixture.message(1, ProtoFixture.varint(3, 1)),
+            ProtoFixture.message(3, ProtoFixture.varint(1, 200)),
+            ProtoFixture.message(4, ProtoFixture.concat(
+                ProtoFixture.varint(1, 300),
+                ProtoFixture.message(2, ProtoFixture.string(2, "楼中楼评论")),
+                ProtoFixture.varint(4, 30),
+                ProtoFixture.varint(6, 1),
+                ProtoFixture.message(7, ProtoFixture.string(4, "评论者"))
+            ))
+        ))
+
+        let page = try TiebaReadOnlyResponseDecoder().decodeCommentPage(from: data)
+
+        #expect(page.comments[0].id == 300)
+        #expect(page.comments[0].postID == 200)
+        #expect(page.comments[0].fragments.plainText == "楼中楼评论")
+    }
+
+    @Test
+    func searchDecodesAiotiebaJSONShape() throws {
+        let data = Data("""
+        {
+          "error_code": 0,
+          "error_msg": "",
+          "page": {
+            "page_size": 20,
+            "current_page": 1,
+            "total_page": 2,
+            "total_count": 21,
+            "has_more": 1,
+            "has_prev": 0
+          },
+          "post_list": [
+            {
+              "content": "搜索正文",
+              "title": "搜索标题",
+              "fname": "swift",
+              "tid": "100",
+              "pid": "200",
+              "author": { "name_show": "作者" },
+              "is_floor": "0",
+              "time": "1700000000"
+            }
+          ]
+        }
+        """.utf8)
+
+        let page = try TiebaReadOnlyResponseDecoder().decodeSearchPage(from: data)
+
+        #expect(page.page.totalCount == 21)
+        #expect(page.results[0].id == 200)
+        #expect(page.results[0].authorName == "作者")
+    }
+
+    @Test
+    func protobufServerErrorIsPreserved() throws {
+        let data = ProtoFixture.message(1, ProtoFixture.concat(
+            ProtoFixture.varint(1, 5),
+            ProtoFixture.string(2, "server refused")
+        ))
+
+        #expect(throws: TiebaReadOnlyClientError.server(code: 5, message: "server refused")) {
+            _ = try TiebaReadOnlyResponseDecoder().decodePostPage(from: data)
+        }
+    }
+}
+
+private extension MockTiebaReadOnlyService {
+    static func fixture() -> MockTiebaReadOnlyService {
+        let forum = TiebaForumInfo(
+            id: 1,
+            name: "swift",
+            category: "技术",
+            subcategory: "移动开发",
+            avatarURL: nil,
+            slogan: "SwiftUI",
+            memberCount: 12,
+            postCount: 34,
+            threadCount: 5,
+            hasManagers: false
+        )
+        let page = TiebaPageInfo(
+            pageSize: 20,
+            currentPage: 1,
+            totalCount: 1,
+            totalPage: 1,
+            hasMore: false,
+            hasPrevious: false
+        )
+        let thread = TiebaReadOnlyThread(
+            id: 100,
+            forumID: 1,
+            forumName: "swift",
+            title: "主题标题",
+            summary: "摘要",
+            authorName: "楼主",
+            replyCount: 1,
+            viewCount: 2,
+            createdAt: nil,
+            updatedAt: nil,
+            isPinned: false,
+            isGood: false
+        )
+        let post = TiebaPost(
+            id: 200,
+            threadID: 100,
+            floor: 1,
+            authorID: 20,
+            authorName: "作者",
+            createdAt: nil,
+            fragments: [.text("楼层正文")],
+            commentCount: 1
+        )
+        let comment = TiebaComment(
+            id: 300,
+            postID: 200,
+            floor: 1,
+            authorID: 30,
+            authorName: "评论者",
+            createdAt: nil,
+            fragments: [.text("楼中楼评论")]
+        )
+        let search = TiebaSearchResult(
+            id: 200,
+            threadID: 100,
+            postID: 200,
+            forumName: "swift",
+            title: "搜索标题",
+            text: "搜索正文",
+            authorName: "作者",
+            isComment: false,
+            createdAt: nil
+        )
+        return MockTiebaReadOnlyService(
+            forumInfo: forum,
+            threadPage: TiebaThreadPage(forum: forum, page: page, threads: [thread]),
+            postPage: TiebaPostPage(forum: forum, thread: thread, page: page, posts: [post]),
+            commentPage: TiebaCommentPage(page: page, comments: [comment]),
+            searchPage: TiebaSearchPage(page: page, results: [search])
+        )
+    }
+}
+
+private extension Array where Element == TiebaContentFragment {
+    var plainText: String {
+        compactMap { fragment in
+            if case let .text(value) = fragment { return value }
+            return nil
+        }
+        .joined()
+    }
+}
+
+private enum ProtoFixture {
+    static func concat(_ parts: Data...) -> Data {
+        parts.reduce(into: Data()) { result, part in
+            result.append(part)
+        }
+    }
+
+    static func varint(_ fieldNumber: Int, _ value: UInt64) -> Data {
+        concat(rawVarint(UInt64(fieldNumber << 3)), rawVarint(value))
+    }
+
+    static func string(_ fieldNumber: Int, _ value: String) -> Data {
+        lengthDelimited(fieldNumber, Data(value.utf8))
+    }
+
+    static func message(_ fieldNumber: Int, _ body: Data) -> Data {
+        lengthDelimited(fieldNumber, body)
+    }
+
+    private static func lengthDelimited(_ fieldNumber: Int, _ body: Data) -> Data {
+        concat(rawVarint(UInt64(fieldNumber << 3 | 2)), rawVarint(UInt64(body.count)), body)
+    }
+
+    private static func rawVarint(_ value: UInt64) -> Data {
+        var value = value
+        var data = Data()
+        while value >= 0x80 {
+            data.append(UInt8(value & 0x7f | 0x80))
+            value >>= 7
+        }
+        data.append(UInt8(value))
+        return data
+    }
+}
+
+private struct StaticReadOnlyRequestBuilder: TiebaReadOnlyRequestBuilding {
+    func makeRequest(for endpoint: TiebaReadOnlyEndpoint) throws -> URLRequest {
+        URLRequest(url: URL(string: "https://example.test/tieba-read-only")!)
+    }
+}
+
 private final class FixtureBundleMarker {}
 
 private final class FixtureURLProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var responseData = Data()
-    nonisolated(unsafe) static var responseHeaders = ["Content-Type": "application/json"]
+    private struct FixtureResponse {
+        var data: Data
+        var headers: [String: String]
+    }
+
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var responses: [URL: FixtureResponse] = [:]
+
+    static func register(_ data: Data, headers: [String: String], for url: URL) {
+        lock.withLock {
+            responses[url] = FixtureResponse(data: data, headers: headers)
+        }
+    }
 
     override class func canInit(with request: URLRequest) -> Bool {
         true
@@ -464,21 +943,28 @@ private final class FixtureURLProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         guard let url = request.url,
-              let client else {
+              let client,
+              let fixture = Self.fixture(for: url) else {
             return
         }
         let response = HTTPURLResponse(
             url: url,
             statusCode: 200,
             httpVersion: "HTTP/1.1",
-            headerFields: Self.responseHeaders
+            headerFields: fixture.headers
         )!
         client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client.urlProtocol(self, didLoad: Self.responseData)
+        client.urlProtocol(self, didLoad: fixture.data)
         client.urlProtocolDidFinishLoading(self)
     }
 
     override func stopLoading() {}
+
+    private static func fixture(for url: URL) -> FixtureResponse? {
+        lock.withLock {
+            responses[url]
+        }
+    }
 }
 
 @MainActor

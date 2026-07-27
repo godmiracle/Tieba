@@ -1,5 +1,9 @@
 import Foundation
 
+/// 未来原生帖子详情的纯数据边界。
+/// 当前点击热门帖子时不会调用此提取器；公开 WebKit 页面未提供稳定的正文 DOM，
+/// 因此当前路径使用受控网页阅读模式呈现已返回的公开页面。
+
 enum ThreadContentExtractionError: Error, Equatable {
     case invalidPayload
     case noReadableFloors
@@ -77,6 +81,62 @@ enum ThreadContentExtractor {
     })()
     """#
 
+#if DEBUG
+    /// 仅供 Debug/测试路径使用的只读 DOM 统计。脚本不会返回正文、用户名、URL、
+    /// Cookie、HTML 或任意属性值；它只暴露预定义选择器的计数和布尔受限信号。
+    static let diagnosticScript = #"""
+    (() => {
+      const count = (selector) => document.querySelectorAll(selector).length;
+      const postPath = document.location.pathname.replace(/(\/p\/)[^/]+/, '$1:thread-id');
+      const template = `${document.location.protocol}//${document.location.hostname}${postPath}`;
+      const classCategories = {
+        post: 0, content: 0, reply: 0, thread: 0, floor: 0, article: 0, main: 0
+      };
+      document.querySelectorAll('[class]').forEach((node) => {
+        for (const name of node.classList) {
+          const lower = name.toLowerCase();
+          for (const key of Object.keys(classCategories)) {
+            if (lower.includes(key)) classCategories[key] += 1;
+          }
+        }
+      });
+      const visible = document.body ? (document.body.innerText || '') : '';
+      const lowerVisible = visible.toLowerCase();
+      const hasAny = (values) => values.some((value) => lowerVisible.includes(value));
+      return JSON.stringify({
+        documentTemplate: template,
+        titleLength: (document.title || '').length,
+        bodyTextLength: visible.length,
+        selectorCounts: {
+          legacyFloor: count('.l_post, .j_l_post'),
+          legacyContent: count('.d_post_content, .j_d_post_content'),
+          dataField: count('[data-field]'),
+          dataPost: count('[data-pid], [data-post-id]'),
+          mobilePost: count('.post_item, .post-item, .post_list_item, .postListItem, [class*="PostItem"], [class*="post-item"]'),
+          mobileContent: count('.post_content, .post-content, .postContent, [class*="PostContent"], [class*="post-content"]'),
+          articles: count('article')
+        },
+        elementCategories: classCategories,
+        signals: {
+          verification: Boolean(document.querySelector('#captcha, [class*="captcha" i], [class*="verify" i], input[name*="verify" i], input[name*="captcha" i]')) || hasAny(['安全验证', '验证码', 'security verification']),
+          appGuidance: hasAny(['打开百度贴吧', '下载百度贴吧', 'open baidu tieba', 'download the app']),
+          hasMain: Boolean(document.querySelector('main, [role="main"]'))
+        }
+      });
+    })()
+    """#
+#endif
+
+    static func diagnostic(from rawJSON: String) throws -> ThreadDOMDiagnostic {
+        guard let data = rawJSON.data(using: .utf8) else {
+            throw ThreadContentExtractionError.invalidPayload
+        }
+        do {
+            return try JSONDecoder().decode(ThreadDOMDiagnostic.self, from: data)
+        } catch {
+            throw ThreadContentExtractionError.invalidPayload
+        }
+    }
     static func detail(from rawJSON: String, fallbackTitle: String) throws -> ThreadDetail {
         guard let data = rawJSON.data(using: .utf8) else {
             throw ThreadContentExtractionError.invalidPayload
@@ -115,7 +175,7 @@ enum ThreadContentExtractor {
         return ThreadDetail(title: nonEmpty(payload.title) ?? fallbackTitle, floors: floors)
     }
 
-    static func isAllowedImageURL(_ url: URL) -> Bool {
+    nonisolated static func isAllowedImageURL(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else {
             return false
         }
@@ -155,5 +215,27 @@ enum ThreadContentExtractor {
         let floorLabel: String?
         let body: String
         let imageURLs: [String]
+    }
+}
+
+struct ThreadDOMDiagnostic: Decodable, Equatable, Sendable {
+    struct Signals: Decodable, Equatable, Sendable {
+        let verification: Bool
+        let appGuidance: Bool
+        let hasMain: Bool
+    }
+
+    let documentTemplate: String
+    let titleLength: Int
+    let bodyTextLength: Int
+    let selectorCounts: [String: Int]
+    let elementCategories: [String: Int]
+    let signals: Signals
+
+    /// 适合测试附件和本地工作报告的最小化摘要；不含任何页面文字或属性值。
+    var redactedSummary: String {
+        let selectors = selectorCounts.keys.sorted().map { "\($0)=\(selectorCounts[$0, default: 0])" }.joined(separator: ",")
+        let categories = elementCategories.keys.sorted().map { "\($0)=\(elementCategories[$0, default: 0])" }.joined(separator: ",")
+        return "template=\(documentTemplate);titleLength=\(titleLength);bodyTextLength=\(bodyTextLength);selectors=[\(selectors)];categories=[\(categories)];verification=\(signals.verification);appGuidance=\(signals.appGuidance);hasMain=\(signals.hasMain)"
     }
 }

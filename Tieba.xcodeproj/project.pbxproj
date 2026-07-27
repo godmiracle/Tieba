@@ -6,6 +6,10 @@
 	objectVersion = 110;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		5EBA1003301B000100000001 /* SwiftProtobuf in Frameworks */ = {isa = PBXBuildFile; productRef = 5EBA1002301B000100000001 /* SwiftProtobuf */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		5EBBD8423016A02100C4E50B /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -51,6 +55,7 @@
 		5EBBD8313016A02000C4E50B /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			files = (
+				5EBA1003301B000100000001 /* SwiftProtobuf in Frameworks */,
 			);
 		};
 		5EBBD83E3016A02100C4E50B /* Frameworks */ = {
@@ -103,6 +108,9 @@
 				5EBBD8363016A02000C4E50B /* Tieba */,
 			);
 			name = Tieba;
+			packageProductDependencies = (
+				5EBA1002301B000100000001 /* SwiftProtobuf */,
+			);
 			productName = Tieba;
 			productReference = 5EBBD8343016A02000C4E50B /* Tieba.app */;
 			productType = "com.apple.product-type.application";
@@ -180,6 +188,9 @@
 				Base,
 			);
 			mainGroup = 5EBBD82B3016A02000C4E50B;
+			packageReferences = (
+				5EBA1001301B000100000001 /* XCRemoteSwiftPackageReference "swift-protobuf" */,
+			);
 			minimizedProjectReferenceProxies = 1;
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 5EBBD8353016A02000C4E50B /* Products */;
@@ -548,6 +559,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		5EBA1001301B000100000001 /* XCRemoteSwiftPackageReference "swift-protobuf" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-protobuf.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		5EBA1002301B000100000001 /* SwiftProtobuf */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5EBA1001301B000100000001 /* XCRemoteSwiftPackageReference "swift-protobuf" */;
+			productName = SwiftProtobuf;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 5EBBD82C3016A02000C4E50B /* Project object */;
 	validationLevel = 1;

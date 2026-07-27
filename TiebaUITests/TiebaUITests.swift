@@ -63,7 +63,7 @@ final class TiebaUITests: XCTestCase {
     }
 
     @MainActor
-    func testLiveThreadReaderShowsOnlyNativeSurface() throws {
+    func testLiveThreadReaderPresentsControlledWebReadingSurfaceFromHotFeed() throws {
         let app = XCUIApplication()
         app.launch()
 
@@ -73,15 +73,26 @@ final class TiebaUITests: XCTestCase {
         XCTAssertTrue(threadRow.waitForExistence(timeout: 20), "热门流没有提供可打开的帖子")
         threadRow.tap()
 
-        let nativeOutcome = app.descendants(matching: .any)
-            .matching(NSPredicate(
-                format: "identifier == %@ OR identifier == %@",
-                "native-thread-detail",
-                "native-thread-unavailable"
-            ))
+        let webReader = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "web-reading-surface"))
             .firstMatch
-        XCTAssertTrue(nativeOutcome.waitForExistence(timeout: 40), "帖子详情未收敛为原生内容或原生失败状态")
-        XCTAssertFalse(app.webViews.firstMatch.exists, "帖子详情不应展示完整网页")
+        XCTAssertTrue(
+            webReader.waitForExistence(timeout: 20),
+            "点击真实热门帖子后未呈现受控 WebView 阅读面。"
+        )
+        XCTAssertFalse(
+            app.otherElements["thread-reading-failed"].exists,
+            "帖子阅读进入了应用内失败状态，不能将失败视为读帖成功。"
+        )
+        XCTAssertFalse(
+            app.otherElements["in-app-safari-reader"].exists,
+            "帖子详情不应呈现 Safari 阅读器。"
+        )
+
+        let readingSurface = XCTAttachment(screenshot: app.screenshot())
+        readingSurface.name = "真实热门帖子-受控网页阅读面"
+        readingSurface.lifetime = .keepAlways
+        add(readingSurface)
     }
 
     @MainActor

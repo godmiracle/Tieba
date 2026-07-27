@@ -1,0 +1,146 @@
+import Foundation
+
+enum TiebaReadOnlyEndpoint: Equatable, Sendable {
+    case forumInfo(TiebaForumInfoRequest)
+    case threads(TiebaThreadListRequest)
+    case posts(TiebaPostPageRequest)
+    case comments(TiebaCommentPageRequest)
+    case search(TiebaSearchRequest)
+}
+
+protocol TiebaReadOnlyRequestBuilding: Sendable {
+    func makeRequest(for endpoint: TiebaReadOnlyEndpoint) throws -> URLRequest
+}
+
+enum TiebaReadOnlyClientError: LocalizedError, Equatable {
+    case missingAuthorizedRequestBuilder
+    case invalidResponse
+    case httpStatus(Int)
+    case server(code: Int32, message: String)
+    case emptyContent
+
+    var errorDescription: String? {
+        switch self {
+        case .missingAuthorizedRequestBuilder:
+            "只读接口尚未配置可授权的数据源。"
+        case .invalidResponse:
+            "贴吧返回了无法识别的只读数据。"
+        case .httpStatus:
+            "贴吧服务暂时不可用，请稍后重试。"
+        case .server(_, let message):
+            message.isEmpty ? "贴吧暂时无法响应请求。" : message
+        case .emptyContent:
+            "暂时没有可浏览内容。"
+        }
+    }
+}
+
+struct URLSessionTiebaReadOnlyClient: TiebaReadOnlyServing {
+    private let session: URLSession
+    private let requestBuilder: any TiebaReadOnlyRequestBuilding
+    private let decoder = TiebaReadOnlyResponseDecoder()
+
+    init(session: URLSession = .shared, requestBuilder: any TiebaReadOnlyRequestBuilding) {
+        self.session = session
+        self.requestBuilder = requestBuilder
+    }
+
+    func fetchForumInfo(_ request: TiebaForumInfoRequest) async throws -> TiebaForumInfo {
+        try await send(.forumInfo(request))
+    }
+
+    func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage {
+        try await send(.threads(request))
+    }
+
+    func fetchPosts(_ request: TiebaPostPageRequest) async throws -> TiebaPostPage {
+        try await send(.posts(request))
+    }
+
+    func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage {
+        try await send(.comments(request))
+    }
+
+    func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage {
+        try await send(.search(request))
+    }
+
+    private func send<Response>(_ endpoint: TiebaReadOnlyEndpoint) async throws -> Response {
+        let request = try requestBuilder.makeRequest(for: endpoint)
+        let (data, response) = try await session.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw TiebaReadOnlyClientError.invalidResponse
+        }
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            throw TiebaReadOnlyClientError.httpStatus(httpResponse.statusCode)
+        }
+
+        switch endpoint {
+        case .forumInfo:
+            guard let value = try decoder.decodeForumInfo(from: data) as? Response else {
+                throw TiebaReadOnlyClientError.invalidResponse
+            }
+            return value
+        case .threads:
+            guard let value = try decoder.decodeThreadPage(from: data) as? Response else {
+                throw TiebaReadOnlyClientError.invalidResponse
+            }
+            return value
+        case .posts:
+            guard let value = try decoder.decodePostPage(from: data) as? Response else {
+                throw TiebaReadOnlyClientError.invalidResponse
+            }
+            return value
+        case .comments:
+            guard let value = try decoder.decodeCommentPage(from: data) as? Response else {
+                throw TiebaReadOnlyClientError.invalidResponse
+            }
+            return value
+        case .search:
+            guard let value = try decoder.decodeSearchPage(from: data) as? Response else {
+                throw TiebaReadOnlyClientError.invalidResponse
+            }
+            return value
+        }
+    }
+}
+
+struct UnconfiguredTiebaReadOnlyRequestBuilder: TiebaReadOnlyRequestBuilding {
+    func makeRequest(for endpoint: TiebaReadOnlyEndpoint) throws -> URLRequest {
+        throw TiebaReadOnlyClientError.missingAuthorizedRequestBuilder
+    }
+}
+
+struct MockTiebaReadOnlyService: TiebaReadOnlyServing {
+    var forumInfo: TiebaForumInfo
+    var threadPage: TiebaThreadPage
+    var postPage: TiebaPostPage
+    var commentPage: TiebaCommentPage
+    var searchPage: TiebaSearchPage
+    var error: Error?
+
+    func fetchForumInfo(_ request: TiebaForumInfoRequest) async throws -> TiebaForumInfo {
+        if let error { throw error }
+        return forumInfo
+    }
+
+    func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage {
+        if let error { throw error }
+        return threadPage
+    }
+
+    func fetchPosts(_ request: TiebaPostPageRequest) async throws -> TiebaPostPage {
+        if let error { throw error }
+        return postPage
+    }
+
+    func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage {
+        if let error { throw error }
+        return commentPage
+    }
+
+    func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage {
+        if let error { throw error }
+        return searchPage
+    }
+}

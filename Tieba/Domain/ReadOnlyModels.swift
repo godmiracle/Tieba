@@ -1,0 +1,157 @@
+import Foundation
+
+protocol TiebaReadOnlyServing: Sendable {
+    func fetchForumInfo(_ request: TiebaForumInfoRequest) async throws -> TiebaForumInfo
+    func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage
+    func fetchPosts(_ request: TiebaPostPageRequest) async throws -> TiebaPostPage
+    func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage
+    func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage
+}
+
+struct TiebaForumInfoRequest: Equatable, Sendable {
+    let forumName: String
+}
+
+struct TiebaThreadListRequest: Equatable, Sendable {
+    let forumName: String
+    let page: Int
+    let pageSize: Int
+}
+
+struct TiebaPostPageRequest: Equatable, Sendable {
+    let threadID: Int64
+    let page: Int
+    let pageSize: Int
+    let onlyThreadAuthor: Bool
+}
+
+struct TiebaCommentPageRequest: Equatable, Sendable {
+    let threadID: Int64
+    let postID: Int64
+    let page: Int
+}
+
+struct TiebaSearchRequest: Equatable, Sendable {
+    enum SearchKind: Int, Equatable, Sendable {
+        case all = 0
+        case thread = 1
+        case post = 2
+    }
+
+    let forumName: String
+    let query: String
+    let page: Int
+    let pageSize: Int
+    let kind: SearchKind
+    let onlyThread: Bool
+}
+
+struct TiebaForumInfo: Equatable, Sendable {
+    let id: Int64
+    let name: String
+    let category: String
+    let subcategory: String
+    let avatarURL: URL?
+    let slogan: String
+    let memberCount: Int
+    let postCount: Int
+    let threadCount: Int
+    let hasManagers: Bool
+}
+
+struct TiebaPageInfo: Equatable, Sendable {
+    let pageSize: Int
+    let currentPage: Int
+    let totalCount: Int
+    let totalPage: Int
+    let hasMore: Bool
+    let hasPrevious: Bool
+}
+
+struct TiebaThreadPage: Equatable, Sendable {
+    let forum: TiebaForumInfo?
+    let page: TiebaPageInfo
+    let threads: [TiebaReadOnlyThread]
+}
+
+struct TiebaReadOnlyThread: Identifiable, Equatable, Sendable {
+    let id: Int64
+    let forumID: Int64
+    let forumName: String
+    let title: String
+    let summary: String
+    let authorName: String
+    let replyCount: Int
+    let viewCount: Int
+    let createdAt: Date?
+    let updatedAt: Date?
+    let isPinned: Bool
+    let isGood: Bool
+}
+
+struct TiebaPostPage: Equatable, Sendable {
+    let forum: TiebaForumInfo?
+    let thread: TiebaReadOnlyThread?
+    let page: TiebaPageInfo
+    let posts: [TiebaPost]
+}
+
+struct TiebaPost: Identifiable, Equatable, Sendable {
+    let id: Int64
+    let threadID: Int64
+    let floor: Int
+    let authorID: Int64
+    let authorName: String
+    let createdAt: Date?
+    let fragments: [TiebaContentFragment]
+    let commentCount: Int
+
+    var plainText: String {
+        fragments.compactMap { fragment in
+            if case let .text(value) = fragment { return value }
+            return nil
+        }
+        .joined()
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+struct TiebaCommentPage: Equatable, Sendable {
+    let page: TiebaPageInfo
+    let comments: [TiebaComment]
+}
+
+struct TiebaComment: Identifiable, Equatable, Sendable {
+    let id: Int64
+    let postID: Int64?
+    let floor: Int
+    let authorID: Int64
+    let authorName: String
+    let createdAt: Date?
+    let fragments: [TiebaContentFragment]
+}
+
+enum TiebaContentFragment: Equatable, Sendable {
+    case text(String)
+    case image(URL?)
+    case link(text: String, url: URL?)
+    case emoji(String)
+    case unknown
+}
+
+struct TiebaSearchPage: Equatable, Sendable {
+    let page: TiebaPageInfo
+    let results: [TiebaSearchResult]
+}
+
+struct TiebaSearchResult: Identifiable, Equatable, Sendable {
+    let id: Int64
+    let threadID: Int64
+    let postID: Int64
+    let forumName: String
+    let title: String
+    let text: String
+    let authorName: String
+    let isComment: Bool
+    let createdAt: Date?
+}
