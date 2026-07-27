@@ -61,6 +61,76 @@ struct HotFeedModelTests {
     }
 
     @Test
+    func refreshReplacesContentWhenLatestTopicsAreAvailable() async {
+        let firstTopic = makeTopic(id: "first", rank: 1)
+        let secondTopic = makeTopic(id: "second", rank: 2)
+        let firstThread = makeThread(id: 1)
+        let secondThread = makeThread(id: 2)
+        let service = MockHotFeedService(
+            topics: [firstTopic],
+            threads: [firstTopic.id: [firstThread]]
+        )
+        let model = HotFeedModel(service: service)
+        await model.loadIfNeeded()
+
+        service.topics = [secondTopic]
+        service.threads = [secondTopic.id: [secondThread]]
+        await model.refresh()
+
+        #expect(model.topics == [secondTopic])
+        #expect(model.selectedTopicID == secondTopic.id)
+        #expect(model.threads == [secondThread])
+        #expect(model.state == .loaded)
+    }
+
+    @Test
+    func hotTopicsDecodeRealShapeAndIsolateBadEntries() async throws {
+        let fixtureData = try hotTopicsFixtureData()
+        let fixtureTopics = try await fetchFixtureTopics(fixtureData)
+
+        #expect(fixtureTopics.map(\.id) == ["topic-101", "topic-102"])
+        #expect(fixtureTopics[0].imageURL?.scheme == "https")
+        #expect(fixtureTopics[1].imageURL == nil)
+        #expect(fixtureTopics[1].summary == "2026")
+        #expect(fixtureTopics[1].discussionCount == 42)
+        #expect(fixtureTopics[1].rank == 2)
+
+        let oneBadEntry = Data("""
+        {"no":0,"error":"","data":{"list":{"ret":[
+          {"mul_id":42,"mul_name":"损坏的身份字段"},
+          {"mul_id":"usable","mul_name":"仍可浏览","topic_info":{"real_discuss_num":"7"}}
+        ]}}}
+        """.utf8)
+        let recoveredTopics = try await fetchFixtureTopics(oneBadEntry)
+        #expect(recoveredTopics.map(\.id) == ["usable"])
+        #expect(recoveredTopics[0].discussionCount == 7)
+
+        let allBroken = Data("""
+        {"no":0,"error":"","data":{"list":{"ret":[
+          {"mul_id":null,"mul_name":"缺少 ID"},
+          {"mul_id":"","mul_name":"空 ID"},
+          {"mul_id":"missing-name"}
+        ]}}}
+        """.utf8)
+        do {
+            _ = try await fetchFixtureTopics(allBroken)
+            Issue.record("全量不可恢复的话题不应被当作成功")
+        } catch let error as TiebaAPIError {
+            #expect(error == .invalidResponse)
+        }
+
+        let businessFailure = Data("""
+        {"no":1,"error":"服务端拒绝","data":{"list":{"ret":[]}}}
+        """.utf8)
+        do {
+            _ = try await fetchFixtureTopics(businessFailure)
+            Issue.record("顶层业务失败不应被元素级容错吞掉")
+        } catch let error as TiebaAPIError {
+            #expect(error == .server("服务端拒绝"))
+        }
+    }
+
+    @Test
     func threadBuildsHTTPSWebURL() {
         let thread = makeThread(id: 123456)
 
@@ -244,6 +314,24 @@ struct HotFeedModelTests {
         return try String(contentsOf: fixtureURL, encoding: .utf8)
     }
 
+    private func hotTopicsFixtureData() throws -> Data {
+        let fixtureURL = try #require(
+            Bundle(for: FixtureBundleMarker.self).url(
+                forResource: "HotTopicsFixture",
+                withExtension: "json"
+            )
+        )
+        return try Data(contentsOf: fixtureURL)
+    }
+
+    private func fetchFixtureTopics(_ data: Data) async throws -> [HotTopic] {
+        FixtureURLProtocol.responseData = data
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FixtureURLProtocol.self]
+        let client = TiebaAPIClient(session: URLSession(configuration: configuration))
+        return try await client.fetchTopics()
+    }
+
     private func makeTopic(id: String, rank: Int) -> HotTopic {
         HotTopic(
             id: id,
@@ -272,8 +360,8 @@ struct HotFeedModelTests {
 
 @MainActor
 private final class MockHotFeedService: HotFeedServing, @unchecked Sendable {
-    let topics: [HotTopic]
-    let threads: [HotTopic.ID: [ThreadSummary]]
+    var topics: [HotTopic]
+    var threads: [HotTopic.ID: [ThreadSummary]]
     var error: Error?
 
     init(topics: [HotTopic], threads: [HotTopic.ID: [ThreadSummary]]) {
@@ -297,6 +385,36 @@ private enum TestError: Error {
 }
 
 private final class FixtureBundleMarker {}
+
+private final class FixtureURLProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var responseData = Data()
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        true
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        guard let url = request.url,
+              let client else {
+            return
+        }
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "application/json"]
+        )!
+        client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client.urlProtocol(self, didLoad: Self.responseData)
+        client.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
 
 @MainActor
 private final class FixtureNavigationDelegate: NSObject, WKNavigationDelegate {

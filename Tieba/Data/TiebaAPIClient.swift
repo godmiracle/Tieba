@@ -38,9 +38,10 @@ struct TiebaAPIClient: HotFeedServing {
             throw TiebaAPIError.server(response.error)
         }
 
-        let topics = response.data.list.ret.compactMap(\.domainModel)
+        let rawTopics = response.data.list.ret
+        let topics = rawTopics.compactMap(\.value).compactMap(\.domainModel)
         guard !topics.isEmpty else {
-            throw TiebaAPIError.emptyTopics
+            throw rawTopics.isEmpty ? TiebaAPIError.emptyTopics : TiebaAPIError.invalidResponse
         }
         return topics
     }
@@ -102,7 +103,15 @@ private struct HotTopicEnvelope: Decodable {
     }
 
     struct TopicList: Decodable {
-        let ret: [TopicPayload]
+        let ret: [LossyTopicPayload]
+    }
+}
+
+private struct LossyTopicPayload: Decodable {
+    let value: TopicPayload?
+
+    init(from decoder: any Decoder) throws {
+        value = try? TopicPayload(from: decoder)
     }
 }
 
@@ -115,6 +124,13 @@ private struct TopicPayload: Decodable {
         case id = "mul_id"
         case name = "mul_name"
         case info = "topic_info"
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id).trimmingCharacters(in: .whitespacesAndNewlines)
+        name = try container.decode(String.self, forKey: .name).trimmingCharacters(in: .whitespacesAndNewlines)
+        info = try container.decodeIfPresent(TopicInfoPayload.self, forKey: .info) ?? .empty
     }
 
     var domainModel: HotTopic? {
@@ -141,6 +157,52 @@ private struct TopicInfoPayload: Decodable {
         case summary = "topic_desc"
         case discussionCount = "real_discuss_num"
         case rank = "idx_bang"
+    }
+
+    static let empty = TopicInfoPayload(
+        headPicture: "",
+        summary: "",
+        discussionCount: 0,
+        rank: ""
+    )
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        headPicture = container.compatibleString(forKey: .headPicture) ?? ""
+        summary = container.compatibleString(forKey: .summary) ?? ""
+        discussionCount = container.compatibleInteger(forKey: .discussionCount) ?? 0
+        rank = container.compatibleString(forKey: .rank) ?? ""
+    }
+
+    private init(headPicture: String, summary: String, discussionCount: Int, rank: String) {
+        self.headPicture = headPicture
+        self.summary = summary
+        self.discussionCount = discussionCount
+        self.rank = rank
+    }
+}
+
+private extension KeyedDecodingContainer {
+    func compatibleString(forKey key: Key) -> String? {
+        guard contains(key), (try? decodeNil(forKey: key)) != true else { return nil }
+        if let value = try? decode(String.self, forKey: key) { return value }
+        if let value = try? decode(Int.self, forKey: key) { return String(value) }
+        if let value = try? decode(Double.self, forKey: key), value.isFinite {
+            return value.rounded() == value ? String(Int(value)) : String(value)
+        }
+        if let value = try? decode(Bool.self, forKey: key) { return value ? "true" : "false" }
+        return nil
+    }
+
+    func compatibleInteger(forKey key: Key) -> Int? {
+        guard contains(key), (try? decodeNil(forKey: key)) != true else { return nil }
+        if let value = try? decode(Int.self, forKey: key) { return value }
+        if let value = try? decode(String.self, forKey: key), let parsed = Int(value) { return parsed }
+        if let value = try? decode(Double.self, forKey: key), value.isFinite,
+           value >= Double(Int.min), value <= Double(Int.max) {
+            return Int(value)
+        }
+        return nil
     }
 }
 
