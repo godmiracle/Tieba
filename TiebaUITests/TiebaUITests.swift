@@ -23,6 +23,46 @@ final class TiebaUITests: XCTestCase {
     }
 
     @MainActor
+    func testDiscoverHotFeedLoadsAndRefreshesOnDevice() throws {
+        let app = XCUIApplication()
+        app.launch()
+
+        let firstThread = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "thread-row-"))
+            .firstMatch
+        guard firstThread.waitForExistence(timeout: 20) else {
+            let diagnostic = app.staticTexts["hot-feed-diagnostic"]
+            let detail = diagnostic.exists ? "（\(diagnostic.label)）" : ""
+            XCTFail("发现页首次加载没有出现热门帖子\(detail)")
+            return
+        }
+        let firstTopic = app.buttons
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "热榜第"))
+            .firstMatch
+        XCTAssertTrue(firstTopic.exists, "发现页首次加载没有出现热门话题")
+        XCTAssertFalse(app.staticTexts["无法加载热门内容"].exists, "发现页首次加载进入了失败状态")
+
+        let refreshButton = app.buttons["refresh-hot-feed"]
+        XCTAssertTrue(refreshButton.exists, "无法定位热门流刷新操作")
+        firstThread.swipeUp()
+        app.swipeDown()
+        firstThread.swipeDown()
+        refreshButton.tap()
+
+        let refreshSucceeded = NSPredicate(format: "label CONTAINS %@", "最近刷新成功")
+        let refreshExpectation = expectation(for: refreshSucceeded, evaluatedWith: refreshButton)
+        let refreshResult = XCTWaiter.wait(for: [refreshExpectation], timeout: 20)
+        XCTAssertEqual(
+            refreshResult,
+            .completed,
+            "下拉刷新未报告成功；当前无障碍标签：\(refreshButton.label)"
+        )
+        XCTAssertTrue(firstThread.exists, "下拉刷新成功后热门帖子未保留")
+        XCTAssertTrue(firstTopic.exists, "下拉刷新后热门话题未保留或重新出现")
+        XCTAssertFalse(app.staticTexts["无法加载热门内容"].exists, "下拉刷新后发现页进入了失败状态")
+    }
+
+    @MainActor
     func testLiveThreadReaderShowsOnlyNativeSurface() throws {
         let app = XCUIApplication()
         app.launch()

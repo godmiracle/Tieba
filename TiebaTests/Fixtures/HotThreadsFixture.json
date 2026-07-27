@@ -1,0 +1,40 @@
+{
+  "no": 1,
+  "error": "",
+  "data": {
+    "thread_list": [
+      {
+        "thread_id": 10898627953,
+        "forum_name": "匿名话题吧",
+        "title": "第一条匿名热门帖子",
+        "abstract": "用于验证正常字段的帖子摘要。",
+        "name_show": "匿名用户甲",
+        "avatar": "https://tiebapic.baidu.com/fixture/avatar-a.jpg",
+        "post_num": 8,
+        "agree_num": 25,
+        "create_time": 1785138997
+      },
+      {
+        "thread_id": "10871371688",
+        "forum_name": "匿名话题吧",
+        "title": "第二条匿名热门帖子",
+        "abstract": "点赞数为空也应保留这条帖子。",
+        "name_show": "匿名用户乙",
+        "avatar": null,
+        "post_num": "5",
+        "agree_num": null,
+        "create_time": "1784166306"
+      },
+      {
+        "thread_id": null,
+        "forum_name": "损坏的帖子",
+        "title": "没有可用 ID 的条目应被隔离",
+        "abstract": "",
+        "name_show": "匿名用户丙",
+        "post_num": 1,
+        "agree_num": 0,
+        "create_time": 1784166306
+      }
+    ]
+  }
+}

@@ -8,6 +8,8 @@ final class HotFeedModel {
     private(set) var threads: [ThreadSummary] = []
     private(set) var state: FeedLoadState = .idle
     private(set) var isRefreshing = false
+    private(set) var lastRefreshSucceeded: Bool?
+    private(set) var diagnosticSummary: String?
     var selectedTopicID: HotTopic.ID?
 
     private let service: any HotFeedServing
@@ -33,6 +35,7 @@ final class HotFeedModel {
 
     func refresh() async {
         isRefreshing = true
+        lastRefreshSucceeded = nil
         defer { isRefreshing = false }
 
         do {
@@ -43,8 +46,12 @@ final class HotFeedModel {
             selectedTopicID = topic.id
             threads = latestThreads
             state = latestThreads.isEmpty ? .empty : .loaded
+            diagnosticSummary = nil
+            lastRefreshSucceeded = true
         } catch {
+            lastRefreshSucceeded = false
             if threads.isEmpty {
+                diagnosticSummary = (error as? TiebaAPIError)?.diagnosticSummary
                 state = .failed(Self.message(for: error))
             }
         }
@@ -55,14 +62,17 @@ final class HotFeedModel {
         selectedTopicID = topic.id
         threads = []
         state = .loading
+        diagnosticSummary = nil
 
         do {
             let result = try await service.fetchThreads(topic: topic, page: 1)
             guard selectedTopicID == topic.id else { return }
             threads = result
             state = result.isEmpty ? .empty : .loaded
+            diagnosticSummary = nil
         } catch {
             guard selectedTopicID == topic.id else { return }
+            diagnosticSummary = (error as? TiebaAPIError)?.diagnosticSummary
             state = .failed(Self.message(for: error))
         }
     }
@@ -78,6 +88,7 @@ final class HotFeedModel {
 
     private func loadInitialContent() async {
         state = .loading
+        diagnosticSummary = nil
         do {
             let loadedTopics = try await service.fetchTopics()
             let topic = loadedTopics[0]
@@ -86,7 +97,9 @@ final class HotFeedModel {
             selectedTopicID = topic.id
             threads = loadedThreads
             state = loadedThreads.isEmpty ? .empty : .loaded
+            diagnosticSummary = nil
         } catch {
+            diagnosticSummary = (error as? TiebaAPIError)?.diagnosticSummary
             state = .failed(Self.message(for: error))
         }
     }

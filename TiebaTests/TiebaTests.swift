@@ -4,6 +4,7 @@ import WebKit
 @testable import Tieba
 
 @MainActor
+@Suite(.serialized)
 struct HotFeedModelTests {
     @Test
     func initialLoadSelectsFirstTopicAndLoadsThreads() async {
@@ -84,7 +85,7 @@ struct HotFeedModelTests {
     }
 
     @Test
-    func hotTopicsDecodeRealShapeAndIsolateBadEntries() async throws {
+    func hotFeedDecodesRealShapesAndIsolatesBadEntries() async throws {
         let fixtureData = try hotTopicsFixtureData()
         let fixtureTopics = try await fetchFixtureTopics(fixtureData)
 
@@ -127,6 +128,46 @@ struct HotFeedModelTests {
             Issue.record("顶层业务失败不应被元素级容错吞掉")
         } catch let error as TiebaAPIError {
             #expect(error == .server("服务端拒绝"))
+        }
+
+        let threadFixtureData = try hotThreadsFixtureData()
+        let fixtureThreads = try await fetchFixtureThreads(threadFixtureData)
+        #expect(fixtureThreads.map(\.id) == [10_898_627_953, 10_871_371_688])
+        #expect(fixtureThreads[0].agreeCount == 25)
+        #expect(fixtureThreads[1].agreeCount == 0)
+        #expect(fixtureThreads[1].replyCount == 5)
+        #expect(fixtureThreads[1].avatarURL == nil)
+
+        let allBrokenThreads = Data("""
+        {"no":1,"error":"","data":{"thread_list":[
+          {"thread_id":null,"title":"缺少 ID"},
+          {"thread_id":"invalid","title":"无效 ID"}
+        ]}}
+        """.utf8)
+        do {
+            _ = try await fetchFixtureThreads(allBrokenThreads)
+            Issue.record("全量不可恢复的帖子不应被当作成功")
+        } catch let error as TiebaAPIError {
+            #expect(error == .invalidResponse)
+        }
+    }
+
+    @Test
+    func hotFeedClassifiesNonJSONPayloadWithoutExposingItsBody() async {
+        let verificationPage = Data("<html><body>verification</body></html>".utf8)
+
+        do {
+            _ = try await fetchFixtureTopics(
+                verificationPage,
+                contentType: "text/html; charset=utf-8"
+            )
+            Issue.record("HTML 验证页不应被当作热门 JSON")
+        } catch let error as TiebaAPIError {
+            #expect(error == .unexpectedPayload(statusCode: 200, contentKind: .html, byteCount: verificationPage.count))
+            #expect(error.diagnosticSummary == "HTTP 200 · HTML · \(verificationPage.count) B")
+            #expect(!(error.errorDescription ?? "").contains("verification"))
+        } catch {
+            Issue.record("HTML 验证页返回了意外错误：\(error)")
         }
     }
 
@@ -324,12 +365,35 @@ struct HotFeedModelTests {
         return try Data(contentsOf: fixtureURL)
     }
 
-    private func fetchFixtureTopics(_ data: Data) async throws -> [HotTopic] {
+    private func hotThreadsFixtureData() throws -> Data {
+        let fixtureURL = try #require(
+            Bundle(for: FixtureBundleMarker.self).url(
+                forResource: "HotThreadsFixture",
+                withExtension: "json"
+            )
+        )
+        return try Data(contentsOf: fixtureURL)
+    }
+
+    private func fetchFixtureTopics(
+        _ data: Data,
+        contentType: String = "application/json"
+    ) async throws -> [HotTopic] {
         FixtureURLProtocol.responseData = data
+        FixtureURLProtocol.responseHeaders = ["Content-Type": contentType]
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [FixtureURLProtocol.self]
         let client = TiebaAPIClient(session: URLSession(configuration: configuration))
         return try await client.fetchTopics()
+    }
+
+    private func fetchFixtureThreads(_ data: Data) async throws -> [ThreadSummary] {
+        FixtureURLProtocol.responseData = data
+        FixtureURLProtocol.responseHeaders = ["Content-Type": "application/json"]
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FixtureURLProtocol.self]
+        let client = TiebaAPIClient(session: URLSession(configuration: configuration))
+        return try await client.fetchThreads(topic: makeTopic(id: "fixture-topic", rank: 1), page: 1)
     }
 
     private func makeTopic(id: String, rank: Int) -> HotTopic {
@@ -388,6 +452,7 @@ private final class FixtureBundleMarker {}
 
 private final class FixtureURLProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var responseData = Data()
+    nonisolated(unsafe) static var responseHeaders = ["Content-Type": "application/json"]
 
     override class func canInit(with request: URLRequest) -> Bool {
         true
@@ -406,7 +471,7 @@ private final class FixtureURLProtocol: URLProtocol, @unchecked Sendable {
             url: url,
             statusCode: 200,
             httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
+            headerFields: Self.responseHeaders
         )!
         client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client.urlProtocol(self, didLoad: Self.responseData)

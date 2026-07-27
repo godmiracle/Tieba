@@ -22,6 +22,11 @@ struct HotFeedView: View {
                             Task { await model.refresh() }
                         }
                         .disabled(model.state == .loading || model.isRefreshing)
+                        .accessibilityIdentifier("refresh-hot-feed")
+                        .accessibilityLabel(
+                            model.lastRefreshSucceeded == true ? "刷新，最近刷新成功" : "刷新"
+                        )
+                        .accessibilityValue(refreshAccessibilityValue)
                     }
                 }
                 .refreshable {
@@ -47,7 +52,17 @@ struct HotFeedView: View {
             ContentUnavailableView {
                 Label("无法加载热门内容", systemImage: "wifi.exclamationmark")
             } description: {
-                Text(message)
+                VStack(spacing: 6) {
+                    Text(message)
+#if DEBUG
+                    if let diagnosticSummary = model.diagnosticSummary {
+                        Text(diagnosticSummary)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("hot-feed-diagnostic")
+                    }
+#endif
+                }
             } actions: {
                 Button("重试") {
                     Task { await model.retry() }
@@ -97,6 +112,13 @@ struct HotFeedView: View {
         .navigationDestination(for: ThreadSummary.self) { thread in
             ThreadWebView(thread: thread)
         }
+    }
+
+    private var refreshAccessibilityValue: String {
+        if model.isRefreshing {
+            return "刷新中"
+        }
+        return model.lastRefreshSucceeded == true ? "刷新成功" : "可刷新"
     }
 }
 
