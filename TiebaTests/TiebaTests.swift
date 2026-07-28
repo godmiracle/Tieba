@@ -685,7 +685,16 @@ struct TiebaReadOnlyServiceTests {
     func nativeThreadDetailSortsFloorsAscendingWhenResponseOrderIsDescending() async {
         let summary = makeReadOnlyTestThread(id: 100)
         var service = MockTiebaReadOnlyService.fixture()
-        let descendingPost = service.postPage.posts[0]
+        let descendingPost = TiebaPost(
+            id: 200,
+            threadID: 100,
+            floor: 2,
+            authorID: 20,
+            authorName: "作者",
+            createdAt: nil,
+            fragments: [.text("二楼")],
+            commentCount: 1
+        )
         let firstFloor = TiebaPost(
             id: 199,
             threadID: 100,
@@ -728,7 +737,7 @@ struct TiebaReadOnlyServiceTests {
             onlyThread: false
         )))
         #expect(searchRequest.url?.absoluteString == "https://tiebac.baidu.com/c/s/searchpost")
-        #expect(String(data: searchRequest.httpBody!, encoding: .utf8)?.contains("sign=cd35ce82e64374f64239586baaec506d") == true)
+        #expect(String(data: searchRequest.httpBody!, encoding: .utf8)?.contains("sign=1f7591df920f4f11d3f01009d969a58f") == true)
     }
 
     @Test(arguments: [
