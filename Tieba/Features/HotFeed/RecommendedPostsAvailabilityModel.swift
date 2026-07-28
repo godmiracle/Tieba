@@ -188,7 +188,10 @@ nonisolated struct ProtoField {
     }
 }
 
-private extension Array where Element == ProtoField {
+// Shared by the anonymous protocol probe and the production personalized-feed
+// decoder. Keep this file-internal rather than `private`: the latter limits
+// access to this lexical declaration and breaks the decoder in another file.
+nonisolated extension Array where Element == ProtoField {
     func firstBytes(for number: Int) -> Data? { ProtoField.firstBytes(for: number, in: self) }
     func firstVarint(for number: Int) -> UInt64? { ProtoField.firstVarint(for: number, in: self) }
     func bytes(for number: Int) -> [Data] { compactMap { $0.number == number ? $0.bytes : nil } }

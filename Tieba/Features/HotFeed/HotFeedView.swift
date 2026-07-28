@@ -115,7 +115,11 @@ struct HotFeedView: View {
             ScrollView { HotFeedSkeleton().padding(.horizontal) }
                 .accessibilityLabel("正在加载推荐帖子")
         case .failed(let message) where recommendedPostFeed.threads.isEmpty:
-            ContentUnavailableView("无法加载推荐帖子", systemImage: "wifi.exclamationmark", description: Text(message)) {
+            ContentUnavailableView {
+                Label("无法加载推荐帖子", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text(message)
+            } actions: {
                 Button("重试") { Task { await recommendedPostFeed.retry() } }
                     .buttonStyle(.borderedProminent)
             }
