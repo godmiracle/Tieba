@@ -28,6 +28,11 @@ final class TiebaUITests: XCTestCase {
 
         XCTAssertTrue(app.navigationBars["首页"].waitForExistence(timeout: 5), "冷启动未进入首页")
 
+        let homeContentSource = app.segmentedControls["home-content-source"]
+        XCTAssertTrue(homeContentSource.waitForExistence(timeout: 5), "未找到首页内容分区控件")
+        let hotSegment = homeContentSource.buttons["热榜"]
+        hotSegment.tap()
+
         let firstThread = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "thread-row-"))
             .firstMatch
@@ -64,44 +69,45 @@ final class TiebaUITests: XCTestCase {
     }
 
     @MainActor
-    func testRecommendationFixtureNavigatesToForumThreadsAndAccountTabsRemainGated() throws {
+    func testDefaultRecommendationIsAnHonestUnavailablePostStateAndAccountTabsRemainGated() throws {
         let app = launchFixtureApp()
 
         let homeContentSource = app.segmentedControls["home-content-source"]
         XCTAssertTrue(homeContentSource.waitForExistence(timeout: 5), "未找到首页内容分区控件")
         let recommendationSegment = homeContentSource.buttons["推荐"]
         XCTAssertTrue(recommendationSegment.waitForExistence(timeout: 5), "首页内容分区缺少推荐入口")
-        recommendationSegment.tap()
-        XCTAssertTrue(recommendationSegment.isSelected, "首页未切换到推荐分区")
+        XCTAssertTrue(recommendationSegment.isSelected, "首页冷启动未默认进入推荐分区")
 
-        let recommendedForum = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier == %@", "recommended-forum-101"))
+        let unavailableState = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "recommended-posts-unavailable"))
             .firstMatch
-        XCTAssertTrue(recommendedForum.waitForExistence(timeout: 5), "固定推荐样本未呈现")
-        recommendedForum.tap()
+        XCTAssertTrue(unavailableState.waitForExistence(timeout: 5), "推荐帖子接口不可用时未显示专属状态")
+        XCTAssertEqual(
+            app.staticTexts["recommended-posts-unavailable-description"].label,
+            "当前无法通过匿名只读验证提供推荐帖子；可重新验证接口状态。",
+            "推荐受限状态应准确说明匿名验证边界与恢复操作。"
+        )
+        let retryButton = app.buttons["retry-recommended-posts"]
+        XCTAssertTrue(retryButton.exists, "推荐受限状态缺少重新验证操作")
+        retryButton.tap()
         XCTAssertTrue(
-            app.descendants(matching: .any)
-                .matching(NSPredicate(format: "identifier == %@", "forum-threads-101"))
-                .firstMatch
-                .waitForExistence(timeout: 5),
-            "点击推荐吧后未进入吧内帖子列表"
+            app.staticTexts["recommended-posts-retry-result"].waitForExistence(timeout: 5),
+            "重新验证后未显示准确的受限结果。"
         )
-
-        let forumThread = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier == %@", "forum-thread-row-20260728"))
-            .firstMatch
-        XCTAssertTrue(forumThread.waitForExistence(timeout: 5), "固定推荐吧样本未呈现帖子")
-        forumThread.tap()
-        let nativeReader = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier == %@", "native-thread-detail"))
-            .firstMatch
-        XCTAssertTrue(nativeReader.waitForExistence(timeout: 5), "从推荐吧帖子未进入原生帖子详情")
+        XCTAssertEqual(
+            app.staticTexts["recommended-posts-retry-result"].label,
+            "刚刚重新验证：推荐帖子仍不可用。",
+            "匿名验证仍返回受限结果时不得误称推荐帖子加载成功。"
+        )
+        XCTAssertTrue(unavailableState.exists, "匿名验证受限后应保留推荐帖子不可用状态")
         XCTAssertFalse(
-            app.otherElements["web-reading-surface"].exists,
-            "从推荐吧帖子打开详情不应回退到网页阅读器。"
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH %@", "recommended-forum-"))
+                .firstMatch
+                .exists,
+            "推荐帖子不可用时不得回退为推荐贴吧。"
         )
 
-        app.navigationBars.buttons.element(boundBy: 0).tap()
         let cases: [(tab: String, gate: String, label: String)] = [
             ("关注", "account-gate-following", "关注，需要登录"),
             ("消息", "account-gate-messages", "消息，需要登录"),
@@ -120,6 +126,10 @@ final class TiebaUITests: XCTestCase {
     @MainActor
     func testFixtureThreadOpensNativeThreadDetailFromHotFeed() throws {
         let app = launchFixtureApp()
+
+        let homeContentSource = app.segmentedControls["home-content-source"]
+        XCTAssertTrue(homeContentSource.waitForExistence(timeout: 5), "未找到首页内容分区控件")
+        homeContentSource.buttons["热榜"].tap()
 
         let threadRow = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "thread-row-"))

@@ -3,21 +3,25 @@ import SwiftUI
 @MainActor
 struct HotFeedView: View {
     @State private var model: HotFeedModel
-    @State private var recommendationModel: RecommendedForumListModel
-    @State private var source: HomeSource = .hot
+    @State private var recommendedPostsAvailability: RecommendedPostsAvailabilityModel
+    @State private var source: HomeSource = .recommendation
 
     init() {
         _model = State(initialValue: HotFeedModel())
-        _recommendationModel = State(initialValue: RecommendedForumListModel())
+        _recommendedPostsAvailability = State(initialValue: RecommendedPostsAvailabilityModel())
     }
 
     init(model: HotFeedModel) {
-        self.init(model: model, recommendationModel: RecommendedForumListModel())
+        _model = State(initialValue: model)
+        _recommendedPostsAvailability = State(initialValue: RecommendedPostsAvailabilityModel())
     }
 
-    init(model: HotFeedModel, recommendationModel: RecommendedForumListModel) {
+    init(
+        model: HotFeedModel,
+        recommendedPostsAvailability: RecommendedPostsAvailabilityModel
+    ) {
         _model = State(initialValue: model)
-        _recommendationModel = State(initialValue: recommendationModel)
+        _recommendedPostsAvailability = State(initialValue: recommendedPostsAvailability)
     }
 
     var body: some View {
@@ -38,7 +42,7 @@ struct HotFeedView: View {
                         .refreshable { await model.refresh() }
                         .task { await model.loadIfNeeded() }
                 } else {
-                    RecommendedForumListView(model: recommendationModel)
+                    RecommendedPostsUnavailableView(model: recommendedPostsAvailability)
                 }
             }
             .navigationTitle("首页")
@@ -290,10 +294,62 @@ private struct HotFeedSkeleton: View {
     }
 }
 
+private struct RecommendedPostsUnavailableView: View {
+    let model: RecommendedPostsAvailabilityModel
+
+    var body: some View {
+        ContentUnavailableView {
+            Label(title, systemImage: "text.page.badge.magnifyingglass")
+        } description: {
+            Text(description)
+                .accessibilityIdentifier("recommended-posts-unavailable-description")
+            if model.hasRetried {
+                Text(retryResult)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("recommended-posts-retry-result")
+            }
+        } actions: {
+            Button("重新验证") {
+                Task { await model.revalidate() }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.state == .checking)
+            .accessibilityIdentifier("retry-recommended-posts")
+        }
+        .accessibilityIdentifier("recommended-posts-unavailable")
+    }
+
+    private var title: String {
+        model.state == .checking ? "正在验证推荐帖子" : "推荐帖子暂不可用"
+    }
+
+    private var description: String {
+        switch model.state {
+        case .checking:
+            "正在按匿名只读契约重新验证推荐帖子接口。"
+        case .unavailable:
+            "当前无法通过匿名只读验证提供推荐帖子；可重新验证接口状态。"
+        case .responseChanged:
+            "接口响应已变化，但当前版本尚未完成匿名帖子解码验证。"
+        }
+    }
+
+    private var retryResult: String {
+        switch model.state {
+        case .unavailable:
+            "刚刚重新验证：推荐帖子仍不可用。"
+        case .responseChanged:
+            "刚刚重新验证：接口响应已变化，尚未显示未验证帖子。"
+        case .checking:
+            "正在重新验证。"
+        }
+    }
+}
 
 private enum HomeSource: String, CaseIterable, Identifiable {
-    case hot
     case recommendation
+    case hot
 
     var id: Self { self }
 
