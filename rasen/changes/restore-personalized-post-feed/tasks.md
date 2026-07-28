@@ -15,6 +15,7 @@
 - [x] 3.1 新增 `RecommendedPostFeedModel`，实现首次/刷新 `load_type=1,pn=1`、追加 `load_type=2,pn=nextPage`、去重、并发保护、空态和追加失败保留内容。验收：继续加载仅遵循 1.3 确认的分页规则；未确认则不无限请求。
 - [x] 3.2 用推荐帖子列表、加载、空态和错误态取代 `RecommendedPostsAvailabilityModel` / `RecommendedPostsUnavailableView` 的主入口，并保持推荐默认、热榜第二且独立。验收：失败时不出现推荐贴吧卡片或热榜帖子。
 - [x] 3.3 使推荐帖子复用 `ThreadRow` 风格并导航到 `NativeThreadDetailView`。验收：fixture 点击推荐帖子出现 `native-thread-detail`，且没有 `web-reading-surface`。
+- [x] 3.4 在推荐列表接近末尾时自动触发受并发保护的下一页加载，并保留手动加载、失败重试与无更多状态。验收：fixture 下滑前不展示第二页、继续下滑仅追加一次；追加失败后不自动重试，用户手动重试后才重新请求；刷新与追加互斥，已无更多时不再请求。
 
 ## 4. 自动化与真机验收
 

@@ -133,6 +133,10 @@ struct HotFeedView: View {
                     ForEach(recommendedPostFeed.threads) { thread in
                         NavigationLink(value: thread) { ThreadRow(thread: thread) }
                             .accessibilityIdentifier("recommended-thread-row-\(thread.id)")
+                            .onAppear {
+                                guard thread.id == recommendedLoadMoreTriggerID else { return }
+                                Task { await recommendedPostFeed.loadMore() }
+                            }
                     }
                 }
                 if recommendedPostFeed.hasMore {
@@ -140,7 +144,9 @@ struct HotFeedView: View {
                         Button(recommendedPostFeed.isLoadingMore ? "正在加载…" : "加载更多") {
                             Task { await recommendedPostFeed.loadMore() }
                         }
-                        .disabled(recommendedPostFeed.isLoadingMore)
+                        .disabled(recommendedPostFeed.isLoadingMore || recommendedPostFeed.appendError != nil)
+                        .accessibilityIdentifier("recommended-load-more")
+                        .accessibilityHint("继续下滑可自动加载更多推荐帖子")
                     }
                 }
                 if let message = recommendedPostFeed.appendError {
@@ -150,6 +156,10 @@ struct HotFeedView: View {
             .listStyle(.plain)
             .navigationDestination(for: ThreadSummary.self) { NativeThreadDetailView(thread: $0) }
         }
+    }
+
+    private var recommendedLoadMoreTriggerID: ThreadSummary.ID? {
+        recommendedPostFeed.threads.suffix(3).first?.id
     }
 
     private var feedList: some View {

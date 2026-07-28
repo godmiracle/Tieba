@@ -90,14 +90,23 @@ final class TiebaUITests: XCTestCase {
             "推荐帖子流不得回退为推荐贴吧。"
         )
 
-        let loadMore = app.buttons["加载更多"]
+        let loadMore = app.buttons["recommended-load-more"]
         XCTAssertTrue(loadMore.exists, "推荐流第一页未提供分页操作")
-        loadMore.tap()
         let secondRecommendedThread = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier == %@", "recommended-thread-row-20260730"))
+            .matching(NSPredicate(format: "identifier == %@", "recommended-thread-row-20260740"))
             .firstMatch
-        XCTAssertTrue(secondRecommendedThread.waitForExistence(timeout: 5), "推荐流第二页没有追加 fixture 帖子")
+        XCTAssertFalse(secondRecommendedThread.exists, "下滑前不应请求或展示推荐流第二页")
 
+        let list = app.tables.firstMatch
+        XCTAssertTrue(list.exists, "推荐帖子列表未显示")
+        list.swipeUp()
+        list.swipeUp()
+
+        XCTAssertTrue(secondRecommendedThread.waitForExistence(timeout: 5), "继续下滑后推荐流第二页没有自动追加 fixture 帖子")
+
+        list.swipeDown()
+        list.swipeDown()
+        XCTAssertTrue(firstRecommendedThread.waitForExistence(timeout: 5), "自动分页后无法回到第一页推荐帖子")
         firstRecommendedThread.tap()
         let nativeReader = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == %@", "native-thread-detail"))

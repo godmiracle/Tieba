@@ -95,6 +95,54 @@ struct RecommendedPostFeedModelTests {
         await model.loadMore()
         #expect(model.threads.map(\.id) == [3])
         #expect(model.appendError != nil)
+
+        await model.loadMore()
+        #expect(service.requests == [
+            .init(loadType: 1, page: 1),
+            .init(loadType: 2, page: 2),
+            .init(loadType: 1, page: 1),
+            .init(loadType: 2, page: 2)
+        ])
+
+        service.errorPages = []
+        service.pages[2] = .init(page: 2, threads: [second], hasMore: false)
+        await model.retry()
+        #expect(service.requests.last == .init(loadType: 2, page: 2))
+        #expect(model.threads.map(\.id) == [3, 2])
+        #expect(!model.hasMore)
+
+        await model.loadMore()
+        #expect(service.requests.count == 5)
+    }
+
+    @Test
+    func refreshDoesNotRaceAnInFlightAppend() async {
+        let first = makeRecommendedPost(id: 1)
+        let second = makeRecommendedPost(id: 2)
+        let refreshed = makeRecommendedPost(id: 3)
+        let service = PersonalizedPageService(
+            pages: [
+                1: .init(page: 1, threads: [first], hasMore: true),
+                2: .init(page: 2, threads: [second], hasMore: false)
+            ]
+        )
+        let model = RecommendedPostFeedModel(service: service)
+
+        await model.loadIfNeeded()
+        service.suspend(page: 2)
+        let append = Task { await model.loadMore() }
+        await service.waitForRequest(page: 2)
+
+        service.pages[1] = .init(page: 1, threads: [refreshed], hasMore: false)
+        await model.refresh()
+        #expect(service.requests == [
+            .init(loadType: 1, page: 1),
+            .init(loadType: 2, page: 2)
+        ])
+
+        service.resume(page: 2)
+        await append.value
+        #expect(model.threads.map(\.id) == [1, 2])
     }
 }
 
@@ -703,12 +751,37 @@ private final class PersonalizedPageService: TiebaReadOnlyServing, @unchecked Se
     var pages: [Int: TiebaPersonalizedPostPage]
     var errorPages = Set<Int>()
     private(set) var requests: [PersonalizedPostPageRequest] = []
+    private var suspendedPages = Set<Int>()
+    private var requestWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
+    private var pageContinuations: [Int: CheckedContinuation<TiebaPersonalizedPostPage, Error>] = [:]
 
     init(pages: [Int: TiebaPersonalizedPostPage]) { self.pages = pages }
 
+    func suspend(page: Int) { suspendedPages.insert(page) }
+
+    func waitForRequest(page: Int) async {
+        guard !requests.contains(where: { $0.page == page }) else { return }
+        await withCheckedContinuation { continuation in
+            requestWaiters[page, default: []].append(continuation)
+        }
+    }
+
+    func resume(page: Int) {
+        suspendedPages.remove(page)
+        pageContinuations.removeValue(forKey: page)?.resume(
+            returning: pages[page] ?? .init(page: page, threads: [], hasMore: false)
+        )
+    }
+
     func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage {
         requests.append(request)
+        requestWaiters.removeValue(forKey: request.page)?.forEach { $0.resume() }
         if errorPages.contains(request.page) { throw TestError.offline }
+        if suspendedPages.contains(request.page) {
+            return try await withCheckedThrowingContinuation { continuation in
+                pageContinuations[request.page] = continuation
+            }
+        }
         return pages[request.page] ?? .init(page: request.page, threads: [], hasMore: false)
     }
 

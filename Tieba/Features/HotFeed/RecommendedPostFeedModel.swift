@@ -24,15 +24,22 @@ final class RecommendedPostFeedModel {
         await replaceFirstPage(refreshing: false)
     }
 
-    func refresh() async { await replaceFirstPage(refreshing: true) }
+    func refresh() async {
+        guard !isLoadingMore, !isRefreshing, state != .loading else { return }
+        await replaceFirstPage(refreshing: true)
+    }
 
     func retry() async {
-        if threads.isEmpty { await replaceFirstPage(refreshing: false) }
-        else { await loadMore() }
+        if threads.isEmpty {
+            await replaceFirstPage(refreshing: false)
+        } else {
+            appendError = nil
+            await loadMore()
+        }
     }
 
     func loadMore() async {
-        guard hasMore, !isLoadingMore, !isRefreshing, state != .loading else { return }
+        guard appendError == nil, hasMore, !isLoadingMore, !isRefreshing, state != .loading else { return }
         isLoadingMore = true
         appendError = nil
         defer { isLoadingMore = false }
@@ -48,7 +55,14 @@ final class RecommendedPostFeedModel {
     }
 
     private func replaceFirstPage(refreshing: Bool) async {
-        if refreshing { isRefreshing = true } else { state = .loading }
+        guard !isLoadingMore else { return }
+        if refreshing {
+            guard !isRefreshing else { return }
+            isRefreshing = true
+        } else {
+            guard state != .loading else { return }
+            state = .loading
+        }
         appendError = nil
         defer { isRefreshing = false }
         do {
