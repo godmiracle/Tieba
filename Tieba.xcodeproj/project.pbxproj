@@ -188,10 +188,10 @@
 				Base,
 			);
 			mainGroup = 5EBBD82B3016A02000C4E50B;
+			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				5EBA1001301B000100000001 /* XCRemoteSwiftPackageReference "swift-protobuf" */,
 			);
-			minimizedProjectReferenceProxies = 1;
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 5EBBD8353016A02000C4E50B /* Products */;
 			projectDirPath = "";
