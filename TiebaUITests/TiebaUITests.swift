@@ -69,7 +69,7 @@ final class TiebaUITests: XCTestCase {
     }
 
     @MainActor
-    func testDefaultRecommendationIsAnHonestUnavailablePostStateAndAccountTabsRemainGated() throws {
+    func testDefaultRecommendationPaginatesAndOpensNativeThreadDetail() throws {
         let app = launchFixtureApp()
 
         let homeContentSource = app.segmentedControls["home-content-source"]
@@ -78,35 +78,34 @@ final class TiebaUITests: XCTestCase {
         XCTAssertTrue(recommendationSegment.waitForExistence(timeout: 5), "首页内容分区缺少推荐入口")
         XCTAssertTrue(recommendationSegment.isSelected, "首页冷启动未默认进入推荐分区")
 
-        let unavailableState = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier == %@", "recommended-posts-unavailable"))
+        let firstRecommendedThread = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "recommended-thread-row-20260729"))
             .firstMatch
-        XCTAssertTrue(unavailableState.waitForExistence(timeout: 5), "推荐帖子接口不可用时未显示专属状态")
-        XCTAssertEqual(
-            app.staticTexts["recommended-posts-unavailable-description"].label,
-            "当前无法通过匿名只读验证提供推荐帖子；可重新验证接口状态。",
-            "推荐受限状态应准确说明匿名验证边界与恢复操作。"
-        )
-        let retryButton = app.buttons["retry-recommended-posts"]
-        XCTAssertTrue(retryButton.exists, "推荐受限状态缺少重新验证操作")
-        retryButton.tap()
-        XCTAssertTrue(
-            app.staticTexts["recommended-posts-retry-result"].waitForExistence(timeout: 5),
-            "重新验证后未显示准确的受限结果。"
-        )
-        XCTAssertEqual(
-            app.staticTexts["recommended-posts-retry-result"].label,
-            "刚刚重新验证：推荐帖子仍不可用。",
-            "匿名验证仍返回受限结果时不得误称推荐帖子加载成功。"
-        )
-        XCTAssertTrue(unavailableState.exists, "匿名验证受限后应保留推荐帖子不可用状态")
+        XCTAssertTrue(firstRecommendedThread.waitForExistence(timeout: 5), "推荐默认入口未显示 fixture 帖子")
         XCTAssertFalse(
             app.descendants(matching: .any)
                 .matching(NSPredicate(format: "identifier BEGINSWITH %@", "recommended-forum-"))
                 .firstMatch
                 .exists,
-            "推荐帖子不可用时不得回退为推荐贴吧。"
+            "推荐帖子流不得回退为推荐贴吧。"
         )
+
+        let loadMore = app.buttons["加载更多"]
+        XCTAssertTrue(loadMore.exists, "推荐流第一页未提供分页操作")
+        loadMore.tap()
+        let secondRecommendedThread = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "recommended-thread-row-20260730"))
+            .firstMatch
+        XCTAssertTrue(secondRecommendedThread.waitForExistence(timeout: 5), "推荐流第二页没有追加 fixture 帖子")
+
+        firstRecommendedThread.tap()
+        let nativeReader = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "native-thread-detail"))
+            .firstMatch
+        XCTAssertTrue(nativeReader.waitForExistence(timeout: 5), "推荐帖子未进入原生帖子详情")
+        XCTAssertFalse(app.otherElements["web-reading-surface"].exists, "推荐帖子不应回退到网页阅读器")
+
+        app.navigationBars.buttons.element(boundBy: 0).tap()
 
         let cases: [(tab: String, gate: String, label: String)] = [
             ("关注", "account-gate-following", "关注，需要登录"),

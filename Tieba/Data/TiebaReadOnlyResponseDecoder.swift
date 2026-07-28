@@ -1180,3 +1180,74 @@ nonisolated extension TBProtoPbFloorResIdl: SwiftProtobuf.Message, SwiftProtobuf
         try unknownFields.traverse(visitor: &visitor)
     }
 }
+
+extension TiebaReadOnlyResponseDecoder {
+    /// Minimal decoder for the verified personalized protobuf envelope. It is
+    /// intentionally independent from the forum-page envelope because the
+    /// personalized route has no forum/page metadata.
+    func decodePersonalizedPostPage(from data: Data, page: Int) throws -> TiebaPersonalizedPostPage {
+        let envelope = try PersonalizedPostsResponseEnvelope(protobufData: data)
+        guard envelope.errorCode == 0 else {
+            throw TiebaReadOnlyClientError.server(code: Int32(envelope.errorCode), message: envelope.errorMessage)
+        }
+        let threads = envelope.rawThreads.compactMap(ThreadSummary.init(personalizedProto:))
+        return TiebaPersonalizedPostPage(page: page, threads: threads, hasMore: envelope.rawThreads.count >= 11)
+    }
+}
+
+private struct PersonalizedPostsResponseEnvelope {
+    let errorCode: Int
+    let errorMessage: String
+    let rawThreads: [Data]
+
+    init(protobufData: Data) throws {
+        let outer = try ProtoField.readAll(from: protobufData)
+        guard let error = outer.firstBytes(for: 1) else { throw ProbeDecodeError.malformed }
+        let errorFields = try ProtoField.readAll(from: error)
+        errorCode = Int(errorFields.firstVarint(for: 1) ?? 0)
+        errorMessage = errorFields.firstBytes(for: 2).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        let data = try outer.firstBytes(for: 2).map(ProtoField.readAll(from:)) ?? []
+        rawThreads = data.bytes(for: 2)
+    }
+}
+
+private extension ThreadSummary {
+    init?(personalizedProto raw: Data) {
+        guard let fields = try? ProtoField.readAll(from: raw),
+              let rawID = fields.firstVarint(for: 1), rawID > 0 else { return nil }
+        let title = fields.firstBytes(for: 3).flatMap { String(data: $0, encoding: .utf8) }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // `ThreadInfo.first_post_content` (field 142) is repeated `PbContent`,
+        // not a UTF-8 string. Decode every nested message's `text` field (2),
+        // preserving the fragment order used by the regular thread decoder.
+        let content = fields.personalizedFirstPostPlainText
+        guard !title.isEmpty || !content.isEmpty else { return nil }
+        let author = fields.firstBytes(for: 8).flatMap { try? ProtoField.readAll(from: $0) }
+        let authorName = author?.firstBytes(for: 3).flatMap { String(data: $0, encoding: .utf8) }
+            ?? author?.firstBytes(for: 1).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        self.init(id: Int64(rawID),
+                  forumName: fields.firstBytes(for: 28).flatMap { String(data: $0, encoding: .utf8) } ?? "",
+                  title: title.isEmpty ? content : title,
+                  summary: title.isEmpty ? "" : content,
+                  authorName: authorName,
+                  avatarURL: nil,
+                  replyCount: Int(fields.firstVarint(for: 4) ?? 0),
+                  agreeCount: Int(fields.firstVarint(for: 124) ?? 0),
+                  createdAt: Date(timeIntervalSince1970: TimeInterval(fields.firstVarint(for: 45) ?? 0)))
+    }
+}
+
+private extension Array where Element == ProtoField {
+    var personalizedFirstPostPlainText: String {
+        bytes(for: 142)
+            .compactMap { encodedContent -> String? in
+                guard let contentFields = try? ProtoField.readAll(from: encodedContent),
+                      let textData = contentFields.firstBytes(for: 2),
+                      let text = String(data: textData, encoding: .utf8) else {
+                    return nil
+                }
+                return text
+            }
+            .joined()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

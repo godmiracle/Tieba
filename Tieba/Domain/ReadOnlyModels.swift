@@ -7,6 +7,7 @@ protocol TiebaReadOnlyServing: Sendable {
     func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage
     func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage
     func fetchForumRecommendations() async throws -> [TiebaRecommendedForum]
+    func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage
 }
 
 struct TiebaForumInfoRequest: Equatable, Sendable {
@@ -166,4 +167,15 @@ struct TiebaSearchResult: Identifiable, Equatable, Sendable {
     let authorName: String
     let isComment: Bool
     let createdAt: Date?
+}
+
+struct PersonalizedPostPageRequest: Equatable, Sendable {
+    let loadType: Int
+    let page: Int
+}
+
+struct TiebaPersonalizedPostPage: Equatable, Sendable {
+    let page: Int
+    let threads: [ThreadSummary]
+    let hasMore: Bool
 }

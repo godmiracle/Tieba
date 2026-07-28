@@ -8,8 +8,17 @@ import Foundation
 struct TiebaMobileReadOnlyRequestBuilder: TiebaReadOnlyRequestBuilding {
     private static let host = "tiebac.baidu.com"
     private static let appVersion = "12.64.1.1"
+    /// TiebaLite's V12 protobuf personalized route is pinned to this protocol
+    /// version. It is intentionally scoped to this endpoint; other read-only
+    /// endpoints retain the app's existing request contract.
+    private static let personalizedProtocolVersion = "12.52.1.0"
     private static let formSignatureSalt = "tiebaclient!!!"
     private static let multipartBoundary = "-*_r1999"
+    private let anonymousInstallationIdentity: any AnonymousInstallationIdentityProviding
+
+    init(anonymousInstallationIdentity: any AnonymousInstallationIdentityProviding = LocalAnonymousInstallationIdentityProvider()) {
+        self.anonymousInstallationIdentity = anonymousInstallationIdentity
+    }
 
     func makeRequest(for endpoint: TiebaReadOnlyEndpoint) throws -> URLRequest {
         switch endpoint {
@@ -81,7 +90,99 @@ struct TiebaMobileReadOnlyRequestBuilder: TiebaReadOnlyRequestBuilding {
                 command: 303_011,
                 payload: payload
             )
+
+        case let .personalizedPostsProbe(request):
+            return try makePersonalizedPostsProbeRequest(request)
+
+        case let .personalizedPosts(request):
+            return try makePersonalizedPostsProbeRequest(.init(loadType: request.loadType, page: request.page))
         }
+    }
+
+    /// Builds the verified anonymous V12 protobuf request used by both the
+    /// diagnostic probe and the production personalized feed.
+    private func makePersonalizedPostsProbeRequest(
+        _ request: AnonymousPersonalizedPostsProbeRequest
+    ) throws -> URLRequest {
+        let common = ProtoWire.concat(
+            ProtoWire.varint(1, 2),
+            ProtoWire.string(2, Self.personalizedProtocolVersion),
+            ProtoWire.string(3, anonymousInstallationIdentity.installationID),
+            // `from` is a static protocol distribution value from the V12
+            // request shape, not an account or device identifier.
+            ProtoWire.string(6, "1020031h"),
+            // TiebaLite sends CUID headers and CommonRequest.cuid alongside
+            // the client ID. Reuse only this app's local, resettable UUID.
+            ProtoWire.string(7, anonymousInstallationIdentity.installationID),
+            ProtoWire.varint(8, Int64(Date().timeIntervalSince1970 * 1_000)),
+            ProtoWire.string(9, "iPhone"),
+            ProtoWire.varint(12, 1),
+            ProtoWire.string(24, "1.0.3"),
+            ProtoWire.varint(37, 390),
+            ProtoWire.varint(38, 844),
+            ProtoWire.double(39, 3.0),
+            ProtoWire.varint(40, 0),
+            ProtoWire.varint(41, 0),
+            ProtoWire.string(42, "2.34.0"),
+            ProtoWire.string(43, "3340042"),
+            ProtoWire.string(44, "1038000"),
+            ProtoWire.varint(55, 1),
+            ProtoWire.string(56, ""),
+            ProtoWire.varint(57, 1),
+            ProtoWire.string(61, ""),
+            ProtoWire.string(62, "Tieba-iOS/\(Self.personalizedProtocolVersion)"),
+            // `CommonRequest.personalized_rec_switch` is V12's scalar
+            // personalized-response preference, not identity material.
+            ProtoWire.varint(63, 1)
+        )
+        let data = ProtoWire.concat(
+            ProtoWire.message(1, common),
+            ProtoWire.varint(2, 0),
+            ProtoWire.varint(3, 0),
+            ProtoWire.varint(4, request.loadType),
+            ProtoWire.varint(5, 11),
+            ProtoWire.varint(6, request.page),
+            ProtoWire.varint(7, 0),
+            ProtoWire.varint(8, 390),
+            ProtoWire.varint(9, 844),
+            ProtoWire.double(10, 3.0),
+            ProtoWire.varint(11, 1),
+            ProtoWire.varint(22, 0),
+            ProtoWire.varint(23, 1),
+            ProtoWire.varint(26, 0),
+            ProtoWire.varint(27, 0),
+            ProtoWire.varint(28, 0),
+            ProtoWire.string(29, ""),
+            // `app_pos` is a message in Personalized.proto, not an Android
+            // device identifier. Keep only platform-neutral protocol values:
+            // no AP MAC, no hardware location and no claimed Wi-Fi state.
+            ProtoWire.message(36, makeAnonymousAppPosition())
+        )
+        return try makeProtobufRequest(
+            path: "/c/f/excellent/personalized",
+            command: 309_264,
+            payload: ProtoWire.message(1, data),
+            additionalHeaders: [
+                "Charset": "UTF-8",
+                "client_type": "2",
+                "cuid": anonymousInstallationIdentity.installationID,
+                "cuid_galaxy2": anonymousInstallationIdentity.installationID,
+                "cuid_gid": "",
+                "User-Agent": "Tieba-iOS/\(Self.personalizedProtocolVersion)"
+            ]
+        )
+    }
+
+    /// Encodes `AppPosInfo` for `PersonalizedRequestData.app_pos` (field 36).
+    /// `BD09LL` is the service's coordinate-system enum value; this app does
+    /// not send coordinates or copy TiebaLite's Android AP-MAC placeholder.
+    private func makeAnonymousAppPosition() -> Data {
+        ProtoWire.concat(
+            ProtoWire.varint(2, 0),
+            ProtoWire.string(3, "BD09LL"),
+            ProtoWire.varint(6, 0),
+            ProtoWire.string(7, "")
+        )
     }
 
     private func makeCommonRequest(version: String) -> Data {
@@ -114,11 +215,19 @@ struct TiebaMobileReadOnlyRequestBuilder: TiebaReadOnlyRequestBuilding {
         return request
     }
 
-    private func makeProtobufRequest(path: String, command: Int, payload: Data) throws -> URLRequest {
+    private func makeProtobufRequest(
+        path: String,
+        command: Int,
+        payload: Data,
+        additionalHeaders: [String: String] = [:]
+    ) throws -> URLRequest {
         var request = try makeBaseRequest(path: path, queryItems: [URLQueryItem(name: "cmd", value: String(command))])
         request.httpMethod = "POST"
         request.setValue("protobuf", forHTTPHeaderField: "x_bd_data_type")
         request.setValue("multipart/form-data; boundary=\(Self.multipartBoundary)", forHTTPHeaderField: "Content-Type")
+        for (field, value) in additionalHeaders {
+            request.setValue(value, forHTTPHeaderField: field)
+        }
         request.httpBody = Self.multipartBody(payload: payload)
         return request
     }
@@ -181,7 +290,7 @@ struct TiebaMobileReadOnlyRequestBuilder: TiebaReadOnlyRequestBuilding {
     }
 }
 
-private enum ProtoWire {
+enum ProtoWire {
     static func concat(_ fields: Data...) -> Data {
         fields.reduce(into: Data()) { $0.append($1) }
     }
@@ -197,6 +306,13 @@ private enum ProtoWire {
 
     static func string(_ field: Int, _ value: String) -> Data {
         message(field, Data(value.utf8))
+    }
+
+    static func double(_ field: Int, _ value: Double) -> Data {
+        var bitPattern = value.bitPattern.littleEndian
+        return withUnsafeBytes(of: &bitPattern) { bytes in
+            concat(rawVarint(UInt64(field << 3 | 1)), Data(bytes))
+        }
     }
 
     static func message(_ field: Int, _ value: Data) -> Data {

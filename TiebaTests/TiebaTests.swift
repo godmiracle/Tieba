@@ -64,6 +64,40 @@ struct RecommendedForumListModelTests {
     }
 }
 
+@MainActor
+@Suite(.serialized)
+struct RecommendedPostFeedModelTests {
+    @Test
+    func refreshReplacesAndPaginationDeduplicatesWithoutLosingExistingPostsOnAppendFailure() async {
+        let first = makeRecommendedPost(id: 1)
+        let duplicate = makeRecommendedPost(id: 1)
+        let second = makeRecommendedPost(id: 2)
+        let replacement = makeRecommendedPost(id: 3)
+        let service = PersonalizedPageService(
+            pages: [
+                1: .init(page: 1, threads: [first], hasMore: true),
+                2: .init(page: 2, threads: [duplicate, second], hasMore: true)
+            ]
+        )
+        let model = RecommendedPostFeedModel(service: service)
+
+        await model.loadIfNeeded()
+        await model.loadMore()
+
+        #expect(model.threads.map(\.id) == [1, 2])
+        #expect(service.requests == [.init(loadType: 1, page: 1), .init(loadType: 2, page: 2)])
+
+        service.pages[1] = .init(page: 1, threads: [replacement], hasMore: true)
+        await model.refresh()
+        #expect(model.threads.map(\.id) == [3])
+
+        service.errorPages = [2]
+        await model.loadMore()
+        #expect(model.threads.map(\.id) == [3])
+        #expect(model.appendError != nil)
+    }
+}
+
 @Suite
 struct AccountGatedTabTests {
     @Test(arguments: [
@@ -650,6 +684,42 @@ private func makeReadOnlyTestThread(id: Int64) -> ThreadSummary {
     )
 }
 
+private func makeRecommendedPost(id: Int64) -> ThreadSummary {
+    ThreadSummary(
+        id: id,
+        forumName: "推荐吧",
+        title: "推荐帖子 \(id)",
+        summary: "摘要 \(id)",
+        authorName: "推荐用户",
+        avatarURL: nil,
+        replyCount: 0,
+        agreeCount: 0,
+        createdAt: .now
+    )
+}
+
+@MainActor
+private final class PersonalizedPageService: TiebaReadOnlyServing, @unchecked Sendable {
+    var pages: [Int: TiebaPersonalizedPostPage]
+    var errorPages = Set<Int>()
+    private(set) var requests: [PersonalizedPostPageRequest] = []
+
+    init(pages: [Int: TiebaPersonalizedPostPage]) { self.pages = pages }
+
+    func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage {
+        requests.append(request)
+        if errorPages.contains(request.page) { throw TestError.offline }
+        return pages[request.page] ?? .init(page: request.page, threads: [], hasMore: false)
+    }
+
+    func fetchForumInfo(_ request: TiebaForumInfoRequest) async throws -> TiebaForumInfo { throw TestError.offline }
+    func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage { throw TestError.offline }
+    func fetchPosts(_ request: TiebaPostPageRequest) async throws -> TiebaPostPage { throw TestError.offline }
+    func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage { throw TestError.offline }
+    func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage { throw TestError.offline }
+    func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] { throw TestError.offline }
+}
+
 @MainActor
 @Suite(.serialized)
 struct TiebaReadOnlyServiceTests {
@@ -765,6 +835,142 @@ struct TiebaReadOnlyServiceTests {
         #expect(request.url?.absoluteString == "https://tiebac.baidu.com/c/f/forum/forumrecommend?cmd=303011")
         #expect(request.value(forHTTPHeaderField: "x_bd_data_type") == "protobuf")
         #expect(request.httpBody?.contains(Data([0x08, 0x01])) == true)
+    }
+
+    @Test
+    func personalizedProbeUsesProtobufMultipartAndOnlyInjectedLocalIdentity() throws {
+        let builder = TiebaMobileReadOnlyRequestBuilder(
+            anonymousInstallationIdentity: FixedAnonymousInstallationIdentity(installationID: "local-installation-id")
+        )
+        let request = try builder.makeRequest(for: .personalizedPostsProbe(.init(loadType: 1, page: 1)))
+        let body = try #require(request.httpBody)
+
+        #expect(request.url?.absoluteString == "https://tiebac.baidu.com/c/f/excellent/personalized?cmd=309264")
+        #expect(request.value(forHTTPHeaderField: "x_bd_data_type") == "protobuf")
+        #expect(request.value(forHTTPHeaderField: "Content-Type") == "multipart/form-data; boundary=-*_r1999")
+        #expect(request.value(forHTTPHeaderField: "Charset") == "UTF-8")
+        #expect(request.value(forHTTPHeaderField: "client_type") == "2")
+        #expect(request.value(forHTTPHeaderField: "cuid") == "local-installation-id")
+        #expect(request.value(forHTTPHeaderField: "cuid_galaxy2") == "local-installation-id")
+        #expect(request.value(forHTTPHeaderField: "cuid_gid") == "")
+        #expect(request.value(forHTTPHeaderField: "User-Agent") == "Tieba-iOS/12.52.1.0")
+        #expect(body.contains(Data("local-installation-id".utf8)))
+        #expect(body.contains(Data("1020031h".utf8)))
+        // Double-valued density fields must use protobuf fixed64 rather than a string.
+        #expect(body.contains(Data([0xB9, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x40])))
+        // CommonRequest.personalized_rec_switch is field 63 (wire key F8 03).
+        #expect(body.contains(Data([0xF8, 0x03, 0x01])))
+        #expect(!body.contains(Data("BDUSS".utf8)))
+        #expect(!body.contains(Data("STOKEN".utf8)))
+        // PersonalizedRequestData.app_pos is field 36 (wire key A2 02).
+        // It is a platform-neutral AppPosInfo message: coordinate-system,
+        // zero timestamp and empty shown-info, without Android AP-MAC data.
+        #expect(body.contains(Data([0xA2, 0x02, 0x0E, 0x10, 0x00, 0x1A, 0x06, 0x42, 0x44, 0x30, 0x39, 0x4C, 0x4C, 0x30, 0x00, 0x3A, 0x00])))
+        #expect(!body.contains(Data("02:00:00:00:00:00".utf8)))
+    }
+
+    @Test
+    func personalizedProbeEnvelopeHandlesErrorEmptyAndRecoverableThreads() throws {
+        let error = ProtoFixture.message(1, ProtoFixture.varint(1, 110001))
+        let errorEnvelope = try PersonalizedPostsProbeEnvelope(protobufData: error)
+        #expect(errorEnvelope.errorCode == 110001)
+        #expect(errorEnvelope.recoverableThreadCount == 0)
+
+        let successError = ProtoFixture.message(1, Data())
+        let emptyEnvelope = try PersonalizedPostsProbeEnvelope(protobufData: successError)
+        #expect(emptyEnvelope.errorCode == 0)
+        #expect(emptyEnvelope.recoverableThreadCount == 0)
+
+        let validThread = ProtoFixture.concat(
+            ProtoFixture.varint(1, 42),
+            ProtoFixture.string(3, "可恢复标题")
+        )
+        let malformedThread = ProtoFixture.varint(1, 43)
+        let data = ProtoFixture.concat(
+            ProtoFixture.message(2, validThread),
+            ProtoFixture.message(2, malformedThread)
+        )
+        let envelope = try PersonalizedPostsProbeEnvelope(protobufData: ProtoFixture.concat(
+            successError,
+            ProtoFixture.message(2, data)
+        ))
+        #expect(envelope.errorCode == 0)
+        #expect(envelope.recoverableThreadCount == 1)
+    }
+
+    @Test
+    func personalizedProbeEnvelopeIgnoresUnknownFixedWireFields() throws {
+        let validThread = ProtoFixture.concat(
+            ProtoFixture.varint(1, 42),
+            ProtoFixture.string(3, "标题"),
+            Data([0x2D, 0x01, 0x02, 0x03, 0x04]), // unknown fixed32
+            Data([0x31, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]) // unknown fixed64
+        )
+        let data = ProtoFixture.message(2, validThread)
+        let envelope = try PersonalizedPostsProbeEnvelope(protobufData: ProtoFixture.concat(
+            ProtoFixture.message(1, Data()),
+            ProtoFixture.message(2, data)
+        ))
+        #expect(envelope.errorCode == 0)
+        #expect(envelope.recoverableThreadCount == 1)
+    }
+
+    @Test
+    func personalizedProbeCheckerDecodesGzipFixture() async {
+        let compressed = try! #require(Data(base64Encoded: "H4sIAGDOaGoC/+NiEOIR4uJglGJ7tqD95aIZAHMQh4kQAAAA"))
+        let url = URL(string: "https://example.test/tieba-read-only")!
+        FixtureURLProtocol.register(
+            compressed,
+            headers: ["Content-Type": "application/octet-stream", "Content-Encoding": "gzip"],
+            for: url
+        )
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FixtureURLProtocol.self]
+        let checker = URLSessionAnonymousPersonalizedPostsChecker(
+            session: URLSession(configuration: configuration),
+            requestBuilder: StaticReadOnlyRequestBuilder()
+        )
+
+        let result = await checker.revalidateAnonymousContract()
+        #expect(result == .responseChanged)
+    }
+
+    /// Deliberately opt-in: this exercises the exact app request builder on a
+    /// physical device without making the regular suite depend on the remote
+    /// recommendation service. It records only protocol status and row counts.
+    @Test
+    func livePersonalizedProbeChecksRefreshAndNextPageWhenEnabled() async throws {
+        guard ProcessInfo.processInfo.environment["TIEBA_LIVE_PERSONALIZED_PROBE"] == "1" else {
+            return
+        }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.urlCache = nil
+        let session = URLSession(configuration: configuration)
+        let builder = TiebaMobileReadOnlyRequestBuilder()
+
+        for requestParameters in [
+            AnonymousPersonalizedPostsProbeRequest(loadType: 1, page: 1),
+            AnonymousPersonalizedPostsProbeRequest(loadType: 2, page: 2)
+        ] {
+            let request = try builder.makeRequest(for: .personalizedPostsProbe(requestParameters))
+            let (data, response) = try await session.data(for: request)
+            let http = try #require(response as? HTTPURLResponse)
+            #expect((200..<300).contains(http.statusCode))
+            let payload = try GzipProtobufPayload.decodeIfNeeded(
+                data,
+                contentEncoding: http.value(forHTTPHeaderField: "Content-Encoding")
+            )
+            let envelope = try PersonalizedPostsProbeEnvelope(protobufData: payload)
+            print(
+                "LIVE_PERSONALIZED_PROBE load_type=\(requestParameters.loadType) " +
+                "pn=\(requestParameters.page) status=\(http.statusCode) " +
+                "error=\(envelope.errorCode) recoverable=\(envelope.recoverableThreadCount)"
+            )
+            #expect(envelope.errorCode == 0)
+        }
     }
 
     @Test
@@ -1137,6 +1343,10 @@ private struct StaticReadOnlyRequestBuilder: TiebaReadOnlyRequestBuilding {
     }
 }
 
+private struct FixedAnonymousInstallationIdentity: AnonymousInstallationIdentityProviding {
+    let installationID: String
+}
+
 private final class FixtureBundleMarker {}
 
 private final class FixtureURLProtocol: URLProtocol, @unchecked Sendable {
@@ -1220,5 +1430,54 @@ private final class FixtureNavigationDelegate: NSObject, WKNavigationDelegate {
         guard let continuation else { return }
         self.continuation = nil
         continuation.resume(with: result)
+    }
+}
+
+extension TiebaReadOnlyServiceTests {
+    @Test
+    func personalizedPageDecoderMapsThreadsAndSkipsMalformedRows() throws {
+        let firstTextFragment = ProtoFixture.concat(
+            ProtoFixture.varint(1, 0),
+            ProtoFixture.string(2, "第一段")
+        )
+        let nonTextFragment = ProtoFixture.varint(1, 3)
+        let secondTextFragment = ProtoFixture.concat(
+            ProtoFixture.varint(1, 0),
+            ProtoFixture.string(2, "第二段")
+        )
+        let valid = ProtoFixture.concat(
+            ProtoFixture.varint(1, 42),
+            ProtoFixture.string(3, "推荐标题"),
+            ProtoFixture.varint(4, 7),
+            ProtoFixture.string(28, "测试吧"),
+            ProtoFixture.varint(45, 1_700_000_000),
+            ProtoFixture.varint(124, 5),
+            ProtoFixture.message(142, firstTextFragment),
+            ProtoFixture.message(142, nonTextFragment),
+            ProtoFixture.message(142, secondTextFragment),
+            ProtoFixture.message(142, Data([0xFF]))
+        )
+        let titleFallback = ProtoFixture.concat(
+            ProtoFixture.varint(1, 44),
+            ProtoFixture.message(142, ProtoFixture.concat(ProtoFixture.varint(1, 0), ProtoFixture.string(2, "首帖标题")))
+        )
+        let malformed = ProtoFixture.varint(1, 43)
+        let body = ProtoFixture.concat(
+            ProtoFixture.message(1, Data()),
+            ProtoFixture.message(2, ProtoFixture.concat(
+                ProtoFixture.message(2, valid),
+                ProtoFixture.message(2, malformed),
+                ProtoFixture.message(2, titleFallback)
+            ))
+        )
+        let page = try TiebaReadOnlyResponseDecoder().decodePersonalizedPostPage(from: body, page: 1)
+        #expect(page.threads.count == 2)
+        #expect(page.threads.first?.id == 42)
+        #expect(page.threads.first?.forumName == "测试吧")
+        #expect(page.threads.first?.agreeCount == 5)
+        #expect(page.threads.first?.summary == "第一段第二段")
+        #expect(page.threads.last?.title == "首帖标题")
+        #expect(page.threads.last?.summary == "")
+        #expect(page.hasMore == false)
     }
 }
