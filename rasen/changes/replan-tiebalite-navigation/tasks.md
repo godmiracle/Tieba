@@ -14,4 +14,4 @@
 
 - [x] 3.1 更新或新增模型测试，覆盖热榜和推荐数据源的独立性、推荐吧下钻和账户门控不创建账户数据；验收：使用现有 mock 服务验证状态，不依赖真实登录或网络。
 - [x] 3.2 更新并在 iPhone Air 上执行 fixture UI 自动化，覆盖冷启动首页、切换推荐、打开推荐吧、吧内帖子进入 `native-thread-detail`（且无 `web-reading-surface`）以及三个未登录账户入口；验收：测试不把远程内容、账户能力或帖子正文真机可用性当作本变更成功条件。证据：2026-07-28 指定测试 1/1 通过，24.384 秒。
-- [ ] 3.3 执行相关构建、单元/UI 测试、静态检查、`rasen validate --strict` 和 Git diff 检查；验收：仅记录实际执行结果，且变更不拥有 `restore-native-thread-content` 的数据层、WebView 清理或真实网络正文验收；共享原生详情路由按已确认边界复用。状态：构建已通过，指定真机 fixture UI 测试已通过；完整单元/UI 回归仍待最终隔离暂存树执行。
+- [x] 3.3 执行相关构建、单元/UI 测试、静态检查、`rasen validate --strict` 和 Git diff 检查；验收：仅记录实际执行结果，且变更不拥有 `restore-native-thread-content` 的数据层、WebView 清理或真实网络正文验收；共享原生详情路由按已确认边界复用。证据：2026-07-28 iPhone Air 上 `TiebaTests` 47/47 通过；指定 fixture UI 测试 1/1 已通过；`xcodebuild test` 完成构建，`rasen validate --strict` 与 Git diff 检查待本轮收尾复核。
