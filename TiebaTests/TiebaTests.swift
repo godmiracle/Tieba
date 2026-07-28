@@ -5,6 +5,84 @@ import WebKit
 
 @MainActor
 @Suite(.serialized)
+struct RecommendedForumListModelTests {
+    @Test
+    func loadsAnonymousForumRecommendations() async {
+        var service = MockTiebaReadOnlyService.fixture()
+        let forum = TiebaRecommendedForum(
+            id: 42,
+            name: "Swift",
+            avatarURL: URL(string: "https://example.com/swift.jpg"),
+            slogan: "Swift 开发者交流",
+            memberCount: 100,
+            postCount: 200,
+            sectionTitle: "推荐贴吧"
+        )
+        service.forumRecommendations = [forum]
+        let model = RecommendedForumListModel(service: service)
+
+        await model.loadIfNeeded()
+
+        #expect(model.state == .loaded)
+        #expect(model.forums == [forum])
+    }
+
+    @Test
+    func recommendedForumFailureDoesNotChangeAnIndependentHotFeed() async {
+        let topic = HotTopic(
+            id: "topic-1",
+            title: "热门话题",
+            summary: "摘要",
+            imageURL: nil,
+            discussionCount: 100,
+            rank: 1
+        )
+        let thread = ThreadSummary(
+            id: 42,
+            forumName: "测试",
+            title: "帖子 42",
+            summary: "摘要",
+            authorName: "用户",
+            avatarURL: nil,
+            replyCount: 10,
+            agreeCount: 5,
+            createdAt: .init(timeIntervalSince1970: 1_700_000_000)
+        )
+        let hotFeed = HotFeedModel(
+            service: MockHotFeedService(topics: [topic], threads: [topic.id: [thread]])
+        )
+        var recommendationService = MockTiebaReadOnlyService.fixture()
+        recommendationService.error = TestError.offline
+        let recommendations = RecommendedForumListModel(service: recommendationService)
+
+        await hotFeed.loadIfNeeded()
+        await recommendations.loadIfNeeded()
+
+        #expect(hotFeed.state == .loaded)
+        #expect(hotFeed.threads == [thread])
+        #expect(recommendations.state == .failed("推荐内容加载失败，请稍后重试。"))
+    }
+}
+
+@Suite
+struct AccountGatedTabTests {
+    @Test(arguments: [
+        (AccountGatedTab.following, "登录后可查看已关注贴吧的新帖。", "account-gate-following"),
+        (AccountGatedTab.messages, "登录后可查看回复、@、赞和系统通知。", "account-gate-messages"),
+        (AccountGatedTab.profile, "登录后可管理关注吧、粉丝、会贴或个人内容、收藏和浏览记录。", "account-gate-profile")
+    ])
+    func accountTabsDescribeOnlyTheirFutureAuthenticatedCapabilities(
+        _ tab: AccountGatedTab,
+        message: String,
+        identifier: String
+    ) {
+        #expect(tab.message == message)
+        #expect(tab.accessibilityIdentifier == identifier)
+    }
+}
+
+@MainActor
+@Suite(.serialized)
 struct HotFeedModelTests {
     @Test
     func initialLoadSelectsFirstTopicAndLoadsThreads() async {
@@ -671,6 +749,14 @@ struct TiebaReadOnlyServiceTests {
         #expect(request.httpBody?.contains(Data("\r\n---*_r1999--\r\n".utf8)) == true)
     }
 
+    @Test
+    func mobileRecommendationRequestUsesAnonymousProtobufEndpoint() throws {
+        let request = try TiebaMobileReadOnlyRequestBuilder().makeRequest(for: .forumRecommendations)
+
+        #expect(request.url?.absoluteString == "https://tiebac.baidu.com/c/f/forum/forumrecommend?cmd=303011")
+        #expect(request.value(forHTTPHeaderField: "x_bd_data_type") == "protobuf")
+        #expect(request.httpBody?.contains(Data([0x08, 0x01])) == true)
+    }
 
     @Test
     func mobilePostRequestUsesAscendingFloorSort() throws {

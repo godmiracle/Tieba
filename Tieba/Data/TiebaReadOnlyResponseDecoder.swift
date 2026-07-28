@@ -49,6 +49,9 @@ struct TiebaReadOnlyResponseDecoder {
         return TiebaSearchPage(page: envelope.page.domainModel, results: envelope.postList.map(\.domainModel))
     }
 
+    func decodeForumRecommendations(from data: Data) throws -> [TiebaRecommendedForum] {
+        try TiebaRecommendationResponseDecoder().decode(from: data)
+    }
 }
 
 private extension TBProtoError {

@@ -1,0 +1,101 @@
+import SwiftUI
+
+@MainActor
+struct RecommendedForumListView: View {
+    @State private var model: RecommendedForumListModel
+
+    init() {
+        _model = State(initialValue: RecommendedForumListModel())
+    }
+
+    init(model: RecommendedForumListModel) {
+        _model = State(initialValue: model)
+    }
+
+    var body: some View {
+        content
+            .refreshable { await model.reload() }
+            .task { await model.loadIfNeeded() }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch model.state {
+        case .idle, .loading where model.forums.isEmpty:
+            ScrollView {
+                ProgressView("正在加载推荐贴吧")
+                    .frame(maxWidth: .infinity, minHeight: 260)
+            }
+        case .failed(let message) where model.forums.isEmpty:
+            ContentUnavailableView {
+                Label("无法加载推荐内容", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text(message)
+            } actions: {
+                Button("重试") { Task { await model.reload() } }
+                    .buttonStyle(.borderedProminent)
+            }
+        case .empty:
+            ContentUnavailableView(
+                "暂无推荐贴吧",
+                systemImage: "safari",
+                description: Text("下拉刷新后再试。")
+            )
+        default:
+            List {
+                Section {
+                    ForEach(model.forums) { forum in
+                        NavigationLink {
+                            ForumThreadsView(forum: forum, model: model.makeForumThreadsModel(for: forum))
+                        } label: {
+                            RecommendedForumRow(forum: forum)
+                        }
+                        .accessibilityIdentifier("recommended-forum-\(forum.id)")
+                    }
+                } header: {
+                    Text("系统推荐贴吧")
+                } footer: {
+                    Text("系统推荐由贴吧匿名接口提供，不需要登录。")
+                }
+            }
+            .listStyle(.plain)
+            .accessibilityIdentifier("system-recommended-forums")
+        }
+    }
+}
+
+private struct RecommendedForumRow: View {
+    let forum: TiebaRecommendedForum
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            AsyncImage(url: forum.avatarURL) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                Image(systemName: "person.3.fill")
+                    .resizable()
+                    .scaledToFit()
+                    .padding(10)
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(width: 52, height: 52)
+            .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 14))
+            .clipShape(.rect(cornerRadius: 14))
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text(forum.name + "吧")
+                    .font(.headline)
+                if !forum.slogan.isEmpty {
+                    Text(forum.slogan)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Text("\(forum.memberCount.formatted(.number.notation(.compactName))) 人关注")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.vertical, 3)
+    }
+}

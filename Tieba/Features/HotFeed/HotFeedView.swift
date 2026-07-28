@@ -3,20 +3,47 @@ import SwiftUI
 @MainActor
 struct HotFeedView: View {
     @State private var model: HotFeedModel
+    @State private var recommendationModel: RecommendedForumListModel
+    @State private var source: HomeSource = .hot
 
     init() {
         _model = State(initialValue: HotFeedModel())
+        _recommendationModel = State(initialValue: RecommendedForumListModel())
     }
 
     init(model: HotFeedModel) {
+        self.init(model: model, recommendationModel: RecommendedForumListModel())
+    }
+
+    init(model: HotFeedModel, recommendationModel: RecommendedForumListModel) {
         _model = State(initialValue: model)
+        _recommendationModel = State(initialValue: recommendationModel)
     }
 
     var body: some View {
         NavigationStack {
-            content
-                .navigationTitle("发现")
-                .toolbar {
+            VStack(spacing: 0) {
+                Picker("首页内容", selection: $source) {
+                    ForEach(HomeSource.allCases) { source in
+                        Text(source.title).tag(source)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("home-content-source")
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+
+                if source == .hot {
+                    content
+                        .refreshable { await model.refresh() }
+                        .task { await model.loadIfNeeded() }
+                } else {
+                    RecommendedForumListView(model: recommendationModel)
+                }
+            }
+            .navigationTitle("首页")
+            .toolbar {
+                if source == .hot {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("刷新", systemImage: "arrow.clockwise") {
                             Task { await model.refresh() }
@@ -29,12 +56,7 @@ struct HotFeedView: View {
                         .accessibilityValue(refreshAccessibilityValue)
                     }
                 }
-                .refreshable {
-                    await model.refresh()
-                }
-                .task {
-                    await model.loadIfNeeded()
-                }
+            }
         }
     }
 
@@ -95,6 +117,7 @@ struct HotFeedView: View {
                 }
             }
 
+
             Section {
                 ForEach(model.threads) { thread in
                     NavigationLink(value: thread) {
@@ -105,12 +128,14 @@ struct HotFeedView: View {
             } header: {
                 if let topic = model.selectedTopic {
                     Text(topic.title)
+                } else {
+                    Text("全站热帖")
                 }
             }
         }
         .listStyle(.plain)
         .navigationDestination(for: ThreadSummary.self) { thread in
-            ThreadWebView(thread: thread)
+            NativeThreadDetailView(thread: thread)
         }
     }
 
@@ -262,5 +287,20 @@ private struct HotFeedSkeleton: View {
             }
         }
         .redacted(reason: .placeholder)
+    }
+}
+
+
+private enum HomeSource: String, CaseIterable, Identifiable {
+    case hot
+    case recommendation
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .hot: "热榜"
+        case .recommendation: "推荐"
+        }
     }
 }

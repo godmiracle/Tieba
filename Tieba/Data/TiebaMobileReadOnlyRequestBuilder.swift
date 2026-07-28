@@ -67,6 +67,20 @@ struct TiebaMobileReadOnlyRequestBuilder: TiebaReadOnlyRequestBuilding {
                 ]
             )
 
+        case .forumRecommendations:
+            let common = makeRecommendationCommonRequest()
+            let payload = ProtoWire.message(1, ProtoWire.concat(
+                ProtoWire.varint(1, 1),
+                ProtoWire.varint(2, 0),
+                ProtoWire.varint(3, 1),
+                ProtoWire.message(4, common),
+                ProtoWire.varint(7, 0)
+            ))
+            return try makeProtobufRequest(
+                path: "/c/f/forum/forumrecommend",
+                command: 303_011,
+                payload: payload
+            )
         }
     }
 
@@ -77,6 +91,19 @@ struct TiebaMobileReadOnlyRequestBuilder: TiebaReadOnlyRequestBuilding {
         )
     }
 
+    /// 该接口在未登录状态也要求完整的匿名客户端基础字段，不能使用账户凭据。
+    private func makeRecommendationCommonRequest() -> Data {
+        ProtoWire.concat(
+            ProtoWire.varint(1, 2),
+            ProtoWire.string(2, Self.appVersion),
+            ProtoWire.string(3, "tieba-ios-anonymous"),
+            ProtoWire.string(6, "1024324o"),
+            ProtoWire.varint(8, Int64(Date().timeIntervalSince1970 * 1_000)),
+            ProtoWire.string(9, "iPhone"),
+            ProtoWire.varint(12, 1),
+            ProtoWire.string(24, "1.0.3")
+        )
+    }
 
     private func makeSignedFormRequest(path: String, parameters: [(String, String)]) throws -> URLRequest {
         let signature = Self.makeSignature(parameters)

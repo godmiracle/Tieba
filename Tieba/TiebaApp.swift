@@ -11,7 +11,15 @@ import SwiftUI
 struct TiebaApp: App {
     var body: some Scene {
         WindowGroup {
+#if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-fixtures") {
+                AppRootView(home: UITestingFixture.makeHomeView())
+            } else {
+                AppRootView()
+            }
+#else
             AppRootView()
+#endif
         }
     }
 }

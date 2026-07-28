@@ -6,6 +6,7 @@ protocol TiebaReadOnlyServing: Sendable {
     func fetchPosts(_ request: TiebaPostPageRequest) async throws -> TiebaPostPage
     func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage
     func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage
+    func fetchForumRecommendations() async throws -> [TiebaRecommendedForum]
 }
 
 struct TiebaForumInfoRequest: Equatable, Sendable {

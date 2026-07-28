@@ -6,6 +6,7 @@ enum TiebaReadOnlyEndpoint: Equatable, Sendable {
     case posts(TiebaPostPageRequest)
     case comments(TiebaCommentPageRequest)
     case search(TiebaSearchRequest)
+    case forumRecommendations
 }
 
 protocol TiebaReadOnlyRequestBuilding: Sendable {
@@ -69,6 +70,10 @@ struct URLSessionTiebaReadOnlyClient: TiebaReadOnlyServing {
         try await send(.search(request))
     }
 
+    func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] {
+        try await send(.forumRecommendations)
+    }
+
     private func send<Response>(_ endpoint: TiebaReadOnlyEndpoint) async throws -> Response {
         let request = try requestBuilder.makeRequest(for: endpoint)
         let (data, response) = try await session.data(for: request)
@@ -105,6 +110,11 @@ struct URLSessionTiebaReadOnlyClient: TiebaReadOnlyServing {
                 throw TiebaReadOnlyClientError.invalidResponse
             }
             return value
+        case .forumRecommendations:
+            guard let value = try decoder.decodeForumRecommendations(from: data) as? Response else {
+                throw TiebaReadOnlyClientError.invalidResponse
+            }
+            return value
         }
     }
 }
@@ -121,6 +131,7 @@ struct MockTiebaReadOnlyService: TiebaReadOnlyServing {
     var postPage: TiebaPostPage
     var commentPage: TiebaCommentPage
     var searchPage: TiebaSearchPage
+    var forumRecommendations: [TiebaRecommendedForum] = []
     var error: Error?
 
     func fetchForumInfo(_ request: TiebaForumInfoRequest) async throws -> TiebaForumInfo {
@@ -146,5 +157,10 @@ struct MockTiebaReadOnlyService: TiebaReadOnlyServing {
     func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage {
         if let error { throw error }
         return searchPage
+    }
+
+    func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] {
+        if let error { throw error }
+        return forumRecommendations
     }
 }
