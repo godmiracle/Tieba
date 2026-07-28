@@ -46,6 +46,17 @@ struct TiebaSearchRequest: Equatable, Sendable {
     let onlyThread: Bool
 }
 
+
+struct TiebaRecommendedForum: Identifiable, Equatable, Sendable {
+    let id: Int64
+    let name: String
+    let avatarURL: URL?
+    let slogan: String
+    let memberCount: Int
+    let postCount: Int
+    let sectionTitle: String
+}
+
 struct TiebaForumInfo: Equatable, Sendable {
     let id: Int64
     let name: String

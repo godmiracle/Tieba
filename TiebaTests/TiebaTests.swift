@@ -558,9 +558,132 @@ private enum TestError: Error {
     case offline
 }
 
+private func makeReadOnlyTestThread(id: Int64) -> ThreadSummary {
+    ThreadSummary(
+        id: id,
+        forumName: "swift",
+        title: "摘要标题",
+        summary: "",
+        authorName: "楼主",
+        avatarURL: nil,
+        replyCount: 0,
+        agreeCount: 0,
+        createdAt: .now
+    )
+}
+
 @MainActor
 @Suite(.serialized)
 struct TiebaReadOnlyServiceTests {
+    @Test
+    func nativeThreadDetailLoadsAnonymousPostsWithoutWebReaderFallback() async {
+        let summary = makeReadOnlyTestThread(id: 100)
+        let model = NativeThreadDetailModel(
+            thread: summary,
+            service: MockTiebaReadOnlyService.fixture()
+        )
+
+        await model.loadIfNeeded()
+
+        #expect(model.state == .loaded)
+        #expect(model.title == "主题标题")
+        #expect(model.posts.map(\.plainText) == ["楼层正文"])
+    }
+
+    @Test
+    func nativeThreadDetailRetainsNoContentWhenRefreshFails() async {
+        let summary = makeReadOnlyTestThread(id: 100)
+        var service = MockTiebaReadOnlyService.fixture()
+        service.error = TestError.offline
+        let model = NativeThreadDetailModel(thread: summary, service: service)
+
+        await model.loadIfNeeded()
+
+        #expect(model.state == .failed("帖子内容加载失败，请稍后重试。"))
+        #expect(model.posts.isEmpty)
+    }
+
+    @Test
+    func nativeThreadDetailSortsFloorsAscendingWhenResponseOrderIsDescending() async {
+        let summary = makeReadOnlyTestThread(id: 100)
+        var service = MockTiebaReadOnlyService.fixture()
+        let descendingPost = service.postPage.posts[0]
+        let firstFloor = TiebaPost(
+            id: 199,
+            threadID: 100,
+            floor: 1,
+            authorID: 10,
+            authorName: "楼主",
+            createdAt: nil,
+            fragments: [.text("首楼")],
+            commentCount: 0
+        )
+        service.postPage = TiebaPostPage(
+            forum: service.postPage.forum,
+            thread: service.postPage.thread,
+            page: service.postPage.page,
+            posts: [descendingPost, firstFloor]
+        )
+        let model = NativeThreadDetailModel(thread: summary, service: service)
+
+        await model.loadIfNeeded()
+
+        #expect(model.posts.map(\.floor) == [1, 2])
+    }
+
+    @Test
+    func mobileRequestBuilderBuildsSignedForumAndSearchForms() throws {
+        let builder = TiebaMobileReadOnlyRequestBuilder()
+
+        let forumRequest = try builder.makeRequest(for: .forumInfo(.init(forumName: "swift ios")))
+        #expect(forumRequest.url?.absoluteString == "https://tiebac.baidu.com/c/f/frs/frsBottom")
+        #expect(forumRequest.httpMethod == "POST")
+        #expect(forumRequest.value(forHTTPHeaderField: "Content-Type") == "application/x-www-form-urlencoded")
+        #expect(String(data: forumRequest.httpBody!, encoding: .utf8) == "kw=swift+ios&sign=3648a4556d1c0ec95e9ad8974a0b877e")
+
+        let searchRequest = try builder.makeRequest(for: .search(.init(
+            forumName: "swift",
+            query: "async",
+            page: 1,
+            pageSize: 20,
+            kind: .all,
+            onlyThread: false
+        )))
+        #expect(searchRequest.url?.absoluteString == "https://tiebac.baidu.com/c/s/searchpost")
+        #expect(String(data: searchRequest.httpBody!, encoding: .utf8)?.contains("sign=cd35ce82e64374f64239586baaec506d") == true)
+    }
+
+    @Test(arguments: [
+        TiebaReadOnlyEndpoint.threads(.init(forumName: "swift", page: 1, pageSize: 30)),
+        TiebaReadOnlyEndpoint.posts(.init(threadID: 100, page: 1, pageSize: 30, onlyThreadAuthor: false)),
+        TiebaReadOnlyEndpoint.comments(.init(threadID: 100, postID: 200, page: 1))
+    ])
+    func mobileRequestBuilderBuildsProtobufMultipartRequests(_ endpoint: TiebaReadOnlyEndpoint) throws {
+        let request = try TiebaMobileReadOnlyRequestBuilder().makeRequest(for: endpoint)
+
+        #expect(request.url?.scheme == "https")
+        #expect(request.url?.host == "tiebac.baidu.com")
+        #expect(request.httpMethod == "POST")
+        #expect(request.value(forHTTPHeaderField: "x_bd_data_type") == "protobuf")
+        #expect(request.value(forHTTPHeaderField: "Content-Type") == "multipart/form-data; boundary=-*_r1999")
+        #expect(request.httpBody?.starts(with: Data("---*_r1999\r\n".utf8)) == true)
+        #expect(request.httpBody?.contains(Data("Content-Disposition: form-data; name=\"data\"; filename=\"file\"".utf8)) == true)
+        #expect(request.httpBody?.contains(Data("\r\n---*_r1999--\r\n".utf8)) == true)
+    }
+
+
+    @Test
+    func mobilePostRequestUsesAscendingFloorSort() throws {
+        let request = try TiebaMobileReadOnlyRequestBuilder().makeRequest(for: .posts(.init(
+            threadID: 100,
+            page: 1,
+            pageSize: 30,
+            onlyThreadAuthor: false
+        )))
+
+        #expect(request.httpBody?.contains(Data([0x30, 0x00])) == true)
+    }
+
     @Test
     func mockServiceCoversAllAnonymousReadOnlyEndpoints() async throws {
         let service = MockTiebaReadOnlyService.fixture()
@@ -696,6 +819,10 @@ struct TiebaReadOnlyServiceTests {
                 ProtoFixture.varint(1, 100),
                 ProtoFixture.string(3, "帖子标题")
             )),
+            ProtoFixture.message(13, ProtoFixture.concat(
+                ProtoFixture.varint(2, 20),
+                ProtoFixture.string(4, "二楼")
+            )),
             ProtoFixture.message(6, ProtoFixture.concat(
                 ProtoFixture.varint(1, 200),
                 ProtoFixture.varint(3, 2),
@@ -706,7 +833,6 @@ struct TiebaReadOnlyServiceTests {
                 )),
                 ProtoFixture.varint(13, 3),
                 ProtoFixture.varint(19, 20),
-                ProtoFixture.message(23, ProtoFixture.string(4, "二楼")),
                 ProtoFixture.varint(46, 100)
             ))
         ))

@@ -28,7 +28,9 @@ struct TiebaReadOnlyResponseDecoder {
             forum: response.data.forum.domainModel,
             thread: response.data.thread.domainModel,
             page: response.data.page.domainModel,
-            posts: response.data.postList.map(\.domainPost)
+            posts: response.data.postList.map { post in
+                post.domainPost(user: response.data.userList.first { $0.id == post.authorID })
+            }
         )
     }
 
@@ -46,6 +48,7 @@ struct TiebaReadOnlyResponseDecoder {
         try envelope.throwIfNeeded()
         return TiebaSearchPage(page: envelope.page.domainModel, results: envelope.postList.map(\.domainModel))
     }
+
 }
 
 private extension TBProtoError {
@@ -124,13 +127,15 @@ private extension TBProtoThreadInfo {
 }
 
 private extension TBProtoPost {
-    var domainPost: TiebaPost {
-        TiebaPost(
+    func domainPost(user: TBProtoUser?) -> TiebaPost {
+        let embeddedAuthorName = author.displayName
+        let authorName = embeddedAuthorName.isEmpty ? (user?.displayName ?? "") : embeddedAuthorName
+        return TiebaPost(
             id: id,
             threadID: tid,
             floor: Int(floor),
             authorID: authorID,
-            authorName: author.displayName,
+            authorName: authorName,
             createdAt: time > 0 ? Date(timeIntervalSince1970: TimeInterval(time)) : nil,
             fragments: content.domainFragments,
             commentCount: Int(subPostNumber)
@@ -549,6 +554,7 @@ nonisolated struct TBProtoPbPageResIdl: Equatable, Hashable {
         var page = TBProtoPage()
         var postList: [TBProtoPost] = []
         var thread = TBProtoThreadInfo()
+        var userList: [TBProtoUser] = []
         var unknownFields = SwiftProtobuf.UnknownStorage()
         init() {}
     }
@@ -1031,7 +1037,8 @@ nonisolated extension TBProtoPbPageResIdl.DataRes: SwiftProtobuf.Message, SwiftP
         2: .same(proto: "forum"),
         3: .same(proto: "page"),
         6: .same(proto: "post_list"),
-        8: .same(proto: "thread")
+        8: .same(proto: "thread"),
+        13: .same(proto: "user_list")
     ]
 
     mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
@@ -1050,6 +1057,7 @@ nonisolated extension TBProtoPbPageResIdl.DataRes: SwiftProtobuf.Message, SwiftP
                 var value: TBProtoThreadInfo? = thread
                 try decoder.decodeSingularMessageField(value: &value)
                 thread = value ?? TBProtoThreadInfo()
+            case 13: try decoder.decodeRepeatedMessageField(value: &userList)
             default: break
             }
         }
@@ -1060,6 +1068,7 @@ nonisolated extension TBProtoPbPageResIdl.DataRes: SwiftProtobuf.Message, SwiftP
         if page != TBProtoPage() { try visitor.visitSingularMessageField(value: page, fieldNumber: 3) }
         if !postList.isEmpty { try visitor.visitRepeatedMessageField(value: postList, fieldNumber: 6) }
         if thread != TBProtoThreadInfo() { try visitor.visitSingularMessageField(value: thread, fieldNumber: 8) }
+        if !userList.isEmpty { try visitor.visitRepeatedMessageField(value: userList, fieldNumber: 13) }
         try unknownFields.traverse(visitor: &visitor)
     }
 }

@@ -40,6 +40,10 @@ struct URLSessionTiebaReadOnlyClient: TiebaReadOnlyServing {
     private let requestBuilder: any TiebaReadOnlyRequestBuilding
     private let decoder = TiebaReadOnlyResponseDecoder()
 
+    init(session: URLSession = .shared) {
+        self.init(session: session, requestBuilder: TiebaMobileReadOnlyRequestBuilder())
+    }
+
     init(session: URLSession = .shared, requestBuilder: any TiebaReadOnlyRequestBuilding) {
         self.session = session
         self.requestBuilder = requestBuilder
