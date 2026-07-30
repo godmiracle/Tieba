@@ -5,23 +5,26 @@ struct HotFeedView: View {
     @State private var model: HotFeedModel
     @State private var recommendedPostFeed: RecommendedPostFeedModel
     @State private var source: HomeSource = .recommendation
-
-    init() {
-        _model = State(initialValue: HotFeedModel())
-        _recommendedPostFeed = State(initialValue: RecommendedPostFeedModel())
-    }
-
-    init(model: HotFeedModel) {
-        _model = State(initialValue: model)
-        _recommendedPostFeed = State(initialValue: RecommendedPostFeedModel())
-    }
+    private let library: LocalProfileLibraryModel
+    private let detailService: any TiebaReadOnlyServing
 
     init(
         model: HotFeedModel,
-        recommendedPostFeed: RecommendedPostFeedModel
+        recommendedPostFeed: RecommendedPostFeedModel,
+        library: LocalProfileLibraryModel,
+        detailService: any TiebaReadOnlyServing
     ) {
+        self.library = library
+        self.detailService = detailService
         _model = State(initialValue: model)
         _recommendedPostFeed = State(initialValue: recommendedPostFeed)
+    }
+
+    init(library: LocalProfileLibraryModel, detailService: any TiebaReadOnlyServing) {
+        self.library = library
+        self.detailService = detailService
+        _model = State(initialValue: HotFeedModel())
+        _recommendedPostFeed = State(initialValue: RecommendedPostFeedModel())
     }
 
     var body: some View {
@@ -154,7 +157,7 @@ struct HotFeedView: View {
                 }
             }
             .listStyle(.plain)
-            .navigationDestination(for: ThreadSummary.self) { NativeThreadDetailView(thread: $0) }
+            .navigationDestination(for: ThreadSummary.self) { NativeThreadDetailView(thread: $0, library: library, service: detailService) }
         }
     }
 
@@ -195,7 +198,7 @@ struct HotFeedView: View {
         }
         .listStyle(.plain)
         .navigationDestination(for: ThreadSummary.self) { thread in
-            NativeThreadDetailView(thread: thread)
+            NativeThreadDetailView(thread: thread, library: library, service: detailService)
         }
     }
 

@@ -5,14 +5,13 @@ import Observation
 struct ForumThreadsView: View {
     let forum: TiebaRecommendedForum
     @State private var model: ForumThreadsModel
+    private let library: LocalProfileLibraryModel
+    private let detailService: any TiebaReadOnlyServing
 
-    init(forum: TiebaRecommendedForum) {
+    init(forum: TiebaRecommendedForum, model: ForumThreadsModel, library: LocalProfileLibraryModel, detailService: any TiebaReadOnlyServing) {
         self.forum = forum
-        _model = State(initialValue: ForumThreadsModel(forumName: forum.name))
-    }
-
-    init(forum: TiebaRecommendedForum, model: ForumThreadsModel) {
-        self.forum = forum
+        self.library = library
+        self.detailService = detailService
         _model = State(initialValue: model)
     }
 
@@ -50,7 +49,7 @@ struct ForumThreadsView: View {
         default:
             List(model.threads) { thread in
                 NavigationLink {
-                    NativeThreadDetailView(thread: thread)
+                    NativeThreadDetailView(thread: thread, library: library, service: detailService)
                 } label: {
                     ForumThreadRow(thread: thread)
                 }

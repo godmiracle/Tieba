@@ -118,8 +118,7 @@ final class TiebaUITests: XCTestCase {
 
         let cases: [(tab: String, gate: String, label: String)] = [
             ("关注", "account-gate-following", "关注，需要登录"),
-            ("消息", "account-gate-messages", "消息，需要登录"),
-            ("我的", "account-gate-profile", "我的，需要登录")
+            ("消息", "account-gate-messages", "消息，需要登录")
         ]
         for item in cases {
             app.tabBars.buttons[item.tab].tap()
@@ -129,6 +128,11 @@ final class TiebaUITests: XCTestCase {
             XCTAssertTrue(gate.waitForExistence(timeout: 5))
             XCTAssertEqual(gate.label, item.label)
         }
+
+        app.tabBars.buttons["我的"].tap()
+        XCTAssertTrue(app.otherElements["profile-library"].waitForExistence(timeout: 5), "我的应展示本机资料库")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", "profile-browsing-row-20260700")).firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", "profile-favorite-row-20260700")).firstMatch.exists)
     }
 
     @MainActor
@@ -159,9 +163,58 @@ final class TiebaUITests: XCTestCase {
     }
 
     @MainActor
-    private func launchFixtureApp() -> XCUIApplication {
+    func testLocalProfileFixtureOpensDetailTogglesFavoriteAndClearsBrowsing() throws {
+        let app = launchFixtureApp()
+        app.tabBars.buttons["我的"].tap()
+
+        let history = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "profile-browsing-row-20260700"))
+            .firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 5), "本机浏览记录 fixture 未出现")
+        history.tap()
+
+        let reader = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "native-thread-detail"))
+            .firstMatch
+        XCTAssertTrue(reader.waitForExistence(timeout: 5), "从本机资料未进入原生详情")
+        let favorite = app.buttons["toggle-local-favorite"]
+        XCTAssertTrue(favorite.waitForExistence(timeout: 5), "原生详情缺少本机收藏操作")
+        XCTAssertEqual(favorite.label, "取消本机收藏", "fixture 初始收藏状态不正确")
+        favorite.tap()
+        XCTAssertEqual(favorite.label, "收藏到本机", "取消收藏后无障碍状态未更新")
+        favorite.tap()
+        XCTAssertEqual(favorite.label, "取消本机收藏", "重新收藏后无障碍状态未更新")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        let menu = app.buttons["profile-library-actions"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), "本机资料缺少清除菜单")
+        menu.tap()
+        let clearBrowsing = app.buttons["清空浏览记录"]
+        XCTAssertTrue(clearBrowsing.waitForExistence(timeout: 5), "缺少清空浏览记录操作")
+        clearBrowsing.tap()
+        let confirm = app.buttons["confirm-clear-browsing"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "清除浏览记录未要求确认")
+        confirm.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", "profile-browsing-empty")).firstMatch.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testLocalProfileEmptyFixtureAndAccountTabsStayGated() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-empty-profile"])
+        app.tabBars.buttons["我的"].tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", "profile-browsing-empty")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", "profile-favorites-empty")).firstMatch.exists)
+
+        for (tab, identifier) in [("关注", "account-gate-following"), ("消息", "account-gate-messages")] {
+            app.tabBars.buttons[tab].tap()
+            XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", identifier)).firstMatch.waitForExistence(timeout: 5))
+        }
+    }
+
+    @MainActor
+    private func launchFixtureApp(extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments += ["-ui-testing-fixtures"]
+        app.launchArguments += ["-ui-testing-fixtures"] + extraArguments
         app.launch()
         return app
     }

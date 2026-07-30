@@ -3,12 +3,12 @@ import SwiftUI
 @MainActor
 struct RecommendedForumListView: View {
     @State private var model: RecommendedForumListModel
+    private let library: LocalProfileLibraryModel
+    private let detailService: any TiebaReadOnlyServing
 
-    init() {
-        _model = State(initialValue: RecommendedForumListModel())
-    }
-
-    init(model: RecommendedForumListModel) {
+    init(model: RecommendedForumListModel, library: LocalProfileLibraryModel, detailService: any TiebaReadOnlyServing) {
+        self.library = library
+        self.detailService = detailService
         _model = State(initialValue: model)
     }
 
@@ -46,7 +46,7 @@ struct RecommendedForumListView: View {
                 Section {
                     ForEach(model.forums) { forum in
                         NavigationLink {
-                            ForumThreadsView(forum: forum, model: model.makeForumThreadsModel(for: forum))
+                            ForumThreadsView(forum: forum, model: model.makeForumThreadsModel(for: forum), library: library, detailService: detailService)
                         } label: {
                             RecommendedForumRow(forum: forum)
                         }

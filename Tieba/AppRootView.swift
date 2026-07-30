@@ -1,15 +1,22 @@
 import SwiftUI
 
+@MainActor
 struct AppRootView: View {
     @State private var selection = AppTab.home
     private let home: HotFeedView
+    @State private var library: LocalProfileLibraryModel
+    private let detailService: any TiebaReadOnlyServing
 
     init() {
-        self.init(home: HotFeedView())
+        let library = LocalProfileLibraryModel()
+        let detailService = URLSessionTiebaReadOnlyClient()
+        self.init(home: HotFeedView(library: library, detailService: detailService), library: library, detailService: detailService)
     }
 
-    init(home: HotFeedView) {
+    init(home: HotFeedView, library: LocalProfileLibraryModel, detailService: any TiebaReadOnlyServing) {
         self.home = home
+        self.detailService = detailService
+        _library = State(initialValue: library)
     }
 
     var body: some View {
@@ -30,7 +37,7 @@ struct AppRootView: View {
             }
 
             Tab("我的", systemImage: "person", value: .profile) {
-                AccountGatedTabView(tab: .profile)
+                ProfileLibraryView(library: library, detailService: detailService)
                     .accessibilityIdentifier("tab-profile")
             }
         }

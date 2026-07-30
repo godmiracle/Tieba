@@ -13,7 +13,7 @@ struct TiebaApp: App {
         WindowGroup {
 #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-ui-testing-fixtures") {
-                AppRootView(home: UITestingFixture.makeHomeView())
+                UITestingFixture.makeAppRootView()
             } else {
                 AppRootView()
             }
