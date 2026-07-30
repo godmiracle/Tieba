@@ -3,25 +3,25 @@ import SwiftUI
 @MainActor
 struct HotFeedView: View {
     @State private var model: HotFeedModel
-    @State private var recommendedPostsAvailability: RecommendedPostsAvailabilityModel
+    @State private var recommendedPostFeed: RecommendedPostFeedModel
     @State private var source: HomeSource = .recommendation
 
     init() {
         _model = State(initialValue: HotFeedModel())
-        _recommendedPostsAvailability = State(initialValue: RecommendedPostsAvailabilityModel())
+        _recommendedPostFeed = State(initialValue: RecommendedPostFeedModel())
     }
 
     init(model: HotFeedModel) {
         _model = State(initialValue: model)
-        _recommendedPostsAvailability = State(initialValue: RecommendedPostsAvailabilityModel())
+        _recommendedPostFeed = State(initialValue: RecommendedPostFeedModel())
     }
 
     init(
         model: HotFeedModel,
-        recommendedPostsAvailability: RecommendedPostsAvailabilityModel
+        recommendedPostFeed: RecommendedPostFeedModel
     ) {
         _model = State(initialValue: model)
-        _recommendedPostsAvailability = State(initialValue: recommendedPostsAvailability)
+        _recommendedPostFeed = State(initialValue: recommendedPostFeed)
     }
 
     var body: some View {
@@ -42,7 +42,9 @@ struct HotFeedView: View {
                         .refreshable { await model.refresh() }
                         .task { await model.loadIfNeeded() }
                 } else {
-                    RecommendedPostsUnavailableView(model: recommendedPostsAvailability)
+                    recommendedContent
+                        .refreshable { await recommendedPostFeed.refresh() }
+                        .task { await recommendedPostFeed.loadIfNeeded() }
                 }
             }
             .navigationTitle("首页")
@@ -104,6 +106,60 @@ struct HotFeedView: View {
         default:
             feedList
         }
+    }
+
+    @ViewBuilder
+    private var recommendedContent: some View {
+        switch recommendedPostFeed.state {
+        case .idle, .loading where recommendedPostFeed.threads.isEmpty:
+            ScrollView { HotFeedSkeleton().padding(.horizontal) }
+                .accessibilityLabel("正在加载推荐帖子")
+        case .failed(let message) where recommendedPostFeed.threads.isEmpty:
+            ContentUnavailableView {
+                Label("无法加载推荐帖子", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text(message)
+            } actions: {
+                Button("重试") { Task { await recommendedPostFeed.retry() } }
+                    .buttonStyle(.borderedProminent)
+            }
+            .accessibilityIdentifier("recommended-posts-failed")
+        case .empty:
+            ContentUnavailableView("暂无推荐帖子", systemImage: "text.page.badge.magnifyingglass", description: Text("稍后再试。"))
+                .accessibilityIdentifier("recommended-posts-empty")
+        default:
+            List {
+                Section("推荐帖子") {
+                    ForEach(recommendedPostFeed.threads) { thread in
+                        NavigationLink(value: thread) { ThreadRow(thread: thread) }
+                            .accessibilityIdentifier("recommended-thread-row-\(thread.id)")
+                            .onAppear {
+                                guard thread.id == recommendedLoadMoreTriggerID else { return }
+                                Task { await recommendedPostFeed.loadMore() }
+                            }
+                    }
+                }
+                if recommendedPostFeed.hasMore {
+                    Section {
+                        Button(recommendedPostFeed.isLoadingMore ? "正在加载…" : "加载更多") {
+                            Task { await recommendedPostFeed.loadMore() }
+                        }
+                        .disabled(recommendedPostFeed.isLoadingMore || recommendedPostFeed.appendError != nil)
+                        .accessibilityIdentifier("recommended-load-more")
+                        .accessibilityHint("继续下滑可自动加载更多推荐帖子")
+                    }
+                }
+                if let message = recommendedPostFeed.appendError {
+                    Section { Button("加载更多失败：\(message)，重试") { Task { await recommendedPostFeed.retry() } } }
+                }
+            }
+            .listStyle(.plain)
+            .navigationDestination(for: ThreadSummary.self) { NativeThreadDetailView(thread: $0) }
+        }
+    }
+
+    private var recommendedLoadMoreTriggerID: ThreadSummary.ID? {
+        recommendedPostFeed.threads.suffix(3).first?.id
     }
 
     private var feedList: some View {
@@ -291,59 +347,6 @@ private struct HotFeedSkeleton: View {
             }
         }
         .redacted(reason: .placeholder)
-    }
-}
-
-private struct RecommendedPostsUnavailableView: View {
-    let model: RecommendedPostsAvailabilityModel
-
-    var body: some View {
-        ContentUnavailableView {
-            Label(title, systemImage: "text.page.badge.magnifyingglass")
-        } description: {
-            Text(description)
-                .accessibilityIdentifier("recommended-posts-unavailable-description")
-            if model.hasRetried {
-                Text(retryResult)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("recommended-posts-retry-result")
-            }
-        } actions: {
-            Button("重新验证") {
-                Task { await model.revalidate() }
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(model.state == .checking)
-            .accessibilityIdentifier("retry-recommended-posts")
-        }
-        .accessibilityIdentifier("recommended-posts-unavailable")
-    }
-
-    private var title: String {
-        model.state == .checking ? "正在验证推荐帖子" : "推荐帖子暂不可用"
-    }
-
-    private var description: String {
-        switch model.state {
-        case .checking:
-            "正在按匿名只读契约重新验证推荐帖子接口。"
-        case .unavailable:
-            "当前无法通过匿名只读验证提供推荐帖子；可重新验证接口状态。"
-        case .responseChanged:
-            "接口响应已变化，但当前版本尚未完成匿名帖子解码验证。"
-        }
-    }
-
-    private var retryResult: String {
-        switch model.state {
-        case .unavailable:
-            "刚刚重新验证：推荐帖子仍不可用。"
-        case .responseChanged:
-            "刚刚重新验证：接口响应已变化，尚未显示未验证帖子。"
-        case .checking:
-            "正在重新验证。"
-        }
     }
 }
 

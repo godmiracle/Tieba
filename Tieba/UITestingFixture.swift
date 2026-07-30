@@ -6,13 +6,38 @@ enum UITestingFixture {
     static func makeHomeView() -> HotFeedView {
         HotFeedView(
             model: HotFeedModel(service: HotFeedService()),
-            recommendedPostsAvailability: RecommendedPostsAvailabilityModel(checker: UnavailableRecommendedPostsChecker())
+            recommendedPostFeed: RecommendedPostFeedModel(service: RecommendedService())
         )
     }
 
-    private struct UnavailableRecommendedPostsChecker: AnonymousPersonalizedPostsChecking {
-        func revalidateAnonymousContract() async -> AnonymousPersonalizedPostsProbeResult {
-            .unavailable
+    private struct RecommendedService: TiebaReadOnlyServing {
+        private let firstPageThreads = (0..<11).map { offset in
+            ThreadSummary(
+                id: 20_260_729 + Int64(offset),
+                forumName: "推荐测试吧",
+                title: "UI 测试推荐帖 \(offset + 1)",
+                summary: "固定推荐样本。",
+                authorName: "推荐用户",
+                avatarURL: nil,
+                replyCount: 2,
+                agreeCount: 3,
+                createdAt: .now
+            )
+        }
+        private let secondThread = ThreadSummary(id: 20_260_740, forumName: "推荐测试吧", title: "UI 测试推荐帖第二页", summary: "分页固定推荐样本。", authorName: "推荐用户", avatarURL: nil, replyCount: 4, agreeCount: 5, createdAt: .now)
+        private let emptyPage = TiebaPageInfo(pageSize: 0, currentPage: 1, totalCount: 0, totalPage: 1, hasMore: false, hasPrevious: false)
+        func fetchForumInfo(_ request: TiebaForumInfoRequest) async throws -> TiebaForumInfo { throw TiebaReadOnlyClientError.emptyContent }
+        func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage { throw TiebaReadOnlyClientError.emptyContent }
+        func fetchPosts(_ request: TiebaPostPageRequest) async throws -> TiebaPostPage { throw TiebaReadOnlyClientError.emptyContent }
+        func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage { throw TiebaReadOnlyClientError.emptyContent }
+        func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage { throw TiebaReadOnlyClientError.emptyContent }
+        func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] { [] }
+        func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage {
+            switch request.page {
+            case 1: .init(page: 1, threads: firstPageThreads, hasMore: true)
+            case 2: .init(page: 2, threads: [firstPageThreads[0], secondThread], hasMore: false)
+            default: .init(page: request.page, threads: [], hasMore: false)
+            }
         }
     }
 

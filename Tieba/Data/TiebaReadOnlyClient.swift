@@ -7,6 +7,15 @@ enum TiebaReadOnlyEndpoint: Equatable, Sendable {
     case comments(TiebaCommentPageRequest)
     case search(TiebaSearchRequest)
     case forumRecommendations
+    /// A diagnostic-only request used to establish whether the anonymous
+    /// personalized-post protocol is usable before a feed is connected.
+    case personalizedPostsProbe(AnonymousPersonalizedPostsProbeRequest)
+    case personalizedPosts(PersonalizedPostPageRequest)
+}
+
+struct AnonymousPersonalizedPostsProbeRequest: Equatable, Sendable {
+    let loadType: Int
+    let page: Int
 }
 
 protocol TiebaReadOnlyRequestBuilding: Sendable {
@@ -74,6 +83,10 @@ struct URLSessionTiebaReadOnlyClient: TiebaReadOnlyServing {
         try await send(.forumRecommendations)
     }
 
+    func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage {
+        try await send(.personalizedPosts(request))
+    }
+
     private func send<Response>(_ endpoint: TiebaReadOnlyEndpoint) async throws -> Response {
         let request = try requestBuilder.makeRequest(for: endpoint)
         let (data, response) = try await session.data(for: request)
@@ -84,34 +97,43 @@ struct URLSessionTiebaReadOnlyClient: TiebaReadOnlyServing {
             throw TiebaReadOnlyClientError.httpStatus(httpResponse.statusCode)
         }
 
+        let decodedData = try GzipProtobufPayload.decodeIfNeeded(data, contentEncoding: httpResponse.value(forHTTPHeaderField: "Content-Encoding"))
+
         switch endpoint {
         case .forumInfo:
-            guard let value = try decoder.decodeForumInfo(from: data) as? Response else {
+            guard let value = try decoder.decodeForumInfo(from: decodedData) as? Response else {
                 throw TiebaReadOnlyClientError.invalidResponse
             }
             return value
         case .threads:
-            guard let value = try decoder.decodeThreadPage(from: data) as? Response else {
+            guard let value = try decoder.decodeThreadPage(from: decodedData) as? Response else {
                 throw TiebaReadOnlyClientError.invalidResponse
             }
             return value
         case .posts:
-            guard let value = try decoder.decodePostPage(from: data) as? Response else {
+            guard let value = try decoder.decodePostPage(from: decodedData) as? Response else {
                 throw TiebaReadOnlyClientError.invalidResponse
             }
             return value
         case .comments:
-            guard let value = try decoder.decodeCommentPage(from: data) as? Response else {
+            guard let value = try decoder.decodeCommentPage(from: decodedData) as? Response else {
                 throw TiebaReadOnlyClientError.invalidResponse
             }
             return value
         case .search:
-            guard let value = try decoder.decodeSearchPage(from: data) as? Response else {
+            guard let value = try decoder.decodeSearchPage(from: decodedData) as? Response else {
                 throw TiebaReadOnlyClientError.invalidResponse
             }
             return value
         case .forumRecommendations:
-            guard let value = try decoder.decodeForumRecommendations(from: data) as? Response else {
+            guard let value = try decoder.decodeForumRecommendations(from: decodedData) as? Response else {
+                throw TiebaReadOnlyClientError.invalidResponse
+            }
+            return value
+        case .personalizedPostsProbe:
+            throw TiebaReadOnlyClientError.invalidResponse
+        case let .personalizedPosts(request):
+            guard let value = try decoder.decodePersonalizedPostPage(from: decodedData, page: request.page) as? Response else {
                 throw TiebaReadOnlyClientError.invalidResponse
             }
             return value
@@ -133,6 +155,7 @@ struct MockTiebaReadOnlyService: TiebaReadOnlyServing {
     var searchPage: TiebaSearchPage
     var forumRecommendations: [TiebaRecommendedForum] = []
     var error: Error?
+    var personalizedPostPage = TiebaPersonalizedPostPage(page: 1, threads: [], hasMore: false)
 
     func fetchForumInfo(_ request: TiebaForumInfoRequest) async throws -> TiebaForumInfo {
         if let error { throw error }
@@ -162,5 +185,10 @@ struct MockTiebaReadOnlyService: TiebaReadOnlyServing {
     func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] {
         if let error { throw error }
         return forumRecommendations
+    }
+
+    func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage {
+        if let error { throw error }
+        return personalizedPostPage
     }
 }
