@@ -1,4 +1,5 @@
 import SwiftUI
+import Observation
 
 enum AccountGatedTab: CaseIterable {
     case following
@@ -41,19 +42,72 @@ enum AccountGatedTab: CaseIterable {
     }
 }
 
+@MainActor
 struct AccountGatedTabView: View {
     let tab: AccountGatedTab
+    let loginModel: AccountLoginModel
+    @State private var showsLogoutConfirmation = false
 
     var body: some View {
+        @Bindable var loginModel = loginModel
         NavigationStack {
-            ContentUnavailableView(
-                tab.title,
-                systemImage: tab.symbol,
-                description: Text(tab.message)
-            )
+            VStack(spacing: 16) {
+                Image(systemName: tab.symbol)
+                    .font(.system(size: 40))
+                    .foregroundStyle(.secondary)
+                Text(tab.title)
+                    .font(.title2.bold())
+                Text(tab.message)
+                    .multilineTextAlignment(.center)
+                VStack(spacing: 6) {
+                    Text(loginModel.state.title)
+                        .font(.headline)
+                    Text(loginModel.state.detail)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                if loginModel.state == .authenticated {
+                    Text("已验证，功能即将开放")
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("account-gate-authenticated")
+                    Button("退出登录", role: .destructive) {
+                        showsLogoutConfirmation = true
+                    }
+                    .accessibilityIdentifier("account-logout")
+                } else if loginModel.state == .locked {
+                    Button("解锁后重新检查") {
+                        Task { await loginModel.restore() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("account-restore")
+                } else {
+                    Button("使用官方页面登录") {
+                        Task { await loginModel.startLogin() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(loginModel.state == .presenting || loginModel.state == .validating)
+                    .accessibilityIdentifier("account-login")
+                    .accessibilityHint("仅在官方登录配置已验证时打开专用官方页面")
+                }
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier(tab.accessibilityIdentifier)
-            .accessibilityLabel("\(tab.title)，需要登录")
+            .accessibilityLabel("\(tab.title)，\(loginModel.state.title)")
+            .accessibilityValue(loginModel.state.detail)
             .navigationTitle(tab.title)
+            .confirmationDialog("确认退出登录？", isPresented: $showsLogoutConfirmation, titleVisibility: .visible) {
+                Button("确认退出登录", role: .destructive) {
+                    Task { await loginModel.logout() }
+                }
+                .accessibilityIdentifier("confirm-account-logout")
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("退出会删除已验证会话和本次官方页面的临时数据。")
+            }
+
         }
     }
 }

@@ -20,8 +20,43 @@ enum UITestingFixture {
             hotFeedModel: HotFeedModel(service: HotFeedService()),
             recommendedPostFeed: RecommendedPostFeedModel(service: RecommendedService()),
             library: library,
-            detailService: detailService
+            detailService: detailService,
+            accountLogin: fixtureAccountLoginModel()
         )
+    }
+
+    private static func fixtureAccountLoginModel() -> AccountLoginModel {
+        let mode = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("-ui-testing-account-") })
+        let result: AccountLoginPresentationResult = switch mode {
+        case "-ui-testing-account-needs-verification": .needsUserVerification
+        case "-ui-testing-account-cancelled": .cancelled
+        default: .candidateSession(.init(materials: ["fixture": "value"]))
+        }
+        let configuration = mode == "-ui-testing-account-unavailable" ? nil : VerifiedAccountLoginConfiguration(
+            officialStartURL: URL(string: "https://login.fixture.invalid")!,
+            allowedHTTPSHosts: ["login.fixture.invalid"],
+            allowedCookieNames: ["fixture"]
+        )!
+        return AccountLoginModel(
+            configuration: configuration,
+            presenter: FixtureAccountPresenter(result: result),
+            validator: FixtureAccountValidator(),
+            store: InMemoryAccountSessionStore()
+        )
+    }
+
+    private final class FixtureAccountPresenter: AccountLoginPresenting, @unchecked Sendable {
+        let result: AccountLoginPresentationResult
+        init(result: AccountLoginPresentationResult) { self.result = result }
+        func present(configuration: VerifiedAccountLoginConfiguration) async -> AccountLoginPresentationResult { result }
+        func clearTemporaryData() async {}
+    }
+
+    private struct FixtureAccountValidator: AccountSessionValidating {
+        func validate(candidate: AccountSessionCandidate) async -> AccountSessionValidationResult {
+            .valid(.init(materials: ["fixture": "value"]))
+        }
+        func validate(restored: AccountSession) async -> AccountSessionValidationResult { .valid(restored) }
     }
 
     private struct RecommendedService: TiebaReadOnlyServing {

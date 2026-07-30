@@ -50,11 +50,11 @@ struct URLSessionTiebaReadOnlyClient: TiebaReadOnlyServing {
     private let requestBuilder: any TiebaReadOnlyRequestBuilding
     private let decoder = TiebaReadOnlyResponseDecoder()
 
-    init(session: URLSession = .shared) {
-        self.init(session: session, requestBuilder: TiebaMobileReadOnlyRequestBuilder())
+    init() {
+        self.init(session: Self.makeAnonymousSession(), requestBuilder: TiebaMobileReadOnlyRequestBuilder())
     }
 
-    init(session: URLSession = .shared, requestBuilder: any TiebaReadOnlyRequestBuilding) {
+    init(session: URLSession, requestBuilder: any TiebaReadOnlyRequestBuilding = TiebaMobileReadOnlyRequestBuilder()) {
         self.session = session
         self.requestBuilder = requestBuilder
     }
@@ -85,6 +85,15 @@ struct URLSessionTiebaReadOnlyClient: TiebaReadOnlyServing {
 
     func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage {
         try await send(.personalizedPosts(request))
+    }
+
+    static func makeAnonymousSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.httpShouldSetCookies = false
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration)
     }
 
     private func send<Response>(_ endpoint: TiebaReadOnlyEndpoint) async throws -> Response {

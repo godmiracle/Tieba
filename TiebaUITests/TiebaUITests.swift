@@ -254,3 +254,31 @@ final class TiebaUITests: XCTestCase {
         }
     }
 }
+
+extension TiebaUITests {
+    @MainActor
+    func testAccountGateFixtureReportsUnavailableAndAuthenticatedLogoutWithoutProtectedContent() throws {
+        let unavailableApp = launchFixtureApp(extraArguments: ["-ui-testing-account-unavailable"])
+        unavailableApp.tabBars.buttons["关注"].tap()
+        let unavailableLogin = unavailableApp.buttons["account-login"]
+        XCTAssertTrue(unavailableLogin.waitForExistence(timeout: 5))
+        unavailableLogin.tap()
+        XCTAssertTrue(unavailableApp.staticTexts["当前版本无法验证官方登录"].waitForExistence(timeout: 5))
+        XCTAssertFalse(unavailableApp.staticTexts["已验证，功能即将开放"].exists)
+
+        let authenticatedApp = launchFixtureApp()
+        authenticatedApp.tabBars.buttons["消息"].tap()
+        let login = authenticatedApp.buttons["account-login"]
+        XCTAssertTrue(login.waitForExistence(timeout: 5))
+        login.tap()
+        XCTAssertTrue(authenticatedApp.staticTexts["已验证，功能即将开放"].waitForExistence(timeout: 5))
+        XCTAssertFalse(authenticatedApp.tables.firstMatch.exists, "账户可行性阶段不得展示消息业务列表")
+        let logout = authenticatedApp.buttons["account-logout"]
+        XCTAssertTrue(logout.exists)
+        logout.tap()
+        let confirm = authenticatedApp.buttons["confirm-account-logout"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(authenticatedApp.buttons["account-login"].waitForExistence(timeout: 5))
+    }
+}

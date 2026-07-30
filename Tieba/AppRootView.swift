@@ -4,6 +4,7 @@ import SwiftUI
 struct AppRootView: View {
     @State private var selection = AppTab.home
     @State private var library: LocalProfileLibraryModel
+    @State private var accountLogin: AccountLoginModel
     private let hotFeedModel: HotFeedModel
     private let recommendedPostFeed: RecommendedPostFeedModel
     private let detailService: any TiebaReadOnlyServing
@@ -15,7 +16,8 @@ struct AppRootView: View {
             hotFeedModel: HotFeedModel(),
             recommendedPostFeed: RecommendedPostFeedModel(),
             library: library,
-            detailService: detailService
+            detailService: detailService,
+            accountLogin: AccountLoginModel()
         )
     }
 
@@ -23,12 +25,14 @@ struct AppRootView: View {
         hotFeedModel: HotFeedModel,
         recommendedPostFeed: RecommendedPostFeedModel,
         library: LocalProfileLibraryModel,
-        detailService: any TiebaReadOnlyServing
+        detailService: any TiebaReadOnlyServing,
+        accountLogin: AccountLoginModel
     ) {
         self.hotFeedModel = hotFeedModel
         self.recommendedPostFeed = recommendedPostFeed
         self.detailService = detailService
         _library = State(initialValue: library)
+        _accountLogin = State(initialValue: accountLogin)
     }
 
     var body: some View {
@@ -44,12 +48,12 @@ struct AppRootView: View {
             }
 
             Tab("关注", systemImage: "star", value: .following) {
-                AccountGatedTabView(tab: .following)
+                AccountGatedTabView(tab: .following, loginModel: accountLogin)
                     .accessibilityIdentifier("tab-following")
             }
 
             Tab("消息", systemImage: "bell", value: .messages) {
-                AccountGatedTabView(tab: .messages)
+                AccountGatedTabView(tab: .messages, loginModel: accountLogin)
                     .accessibilityIdentifier("tab-messages")
             }
 
@@ -59,6 +63,7 @@ struct AppRootView: View {
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
+        .task { await accountLogin.restoreIfNeeded() }
     }
 }
 
