@@ -199,6 +199,33 @@ final class TiebaUITests: XCTestCase {
     }
 
     @MainActor
+    func testFavoriteFromDetailImmediatelyAppearsInProfile() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-empty-profile"])
+
+        let source = app.segmentedControls["home-content-source"]
+        XCTAssertTrue(source.waitForExistence(timeout: 5), "未找到首页内容分区控件")
+        source.buttons["热榜"].tap()
+
+        let thread = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "thread-row-20260728"))
+            .firstMatch
+        XCTAssertTrue(thread.waitForExistence(timeout: 5), "空资料库 fixture 未提供可打开的热帖")
+        thread.tap()
+
+        let favorite = app.buttons["toggle-local-favorite"]
+        XCTAssertTrue(favorite.waitForExistence(timeout: 5), "原生详情缺少本机收藏操作")
+        XCTAssertEqual(favorite.label, "收藏到本机", "空资料库 fixture 的帖子不应预先收藏")
+        favorite.tap()
+        XCTAssertEqual(favorite.label, "取消本机收藏", "收藏后的详情状态未更新")
+
+        app.tabBars.buttons["我的"].tap()
+        let favoriteRow = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "profile-favorite-row-20260728"))
+            .firstMatch
+        XCTAssertTrue(favoriteRow.waitForExistence(timeout: 5), "收藏后切换到我的应立即显示本机收藏")
+    }
+
+    @MainActor
     func testLocalProfileEmptyFixtureAndAccountTabsStayGated() throws {
         let app = launchFixtureApp(extraArguments: ["-ui-testing-empty-profile"])
         app.tabBars.buttons["我的"].tap()

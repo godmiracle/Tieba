@@ -17,12 +17,8 @@ enum UITestingFixture {
             library.toggleFavorite(sample)
         }
         return AppRootView(
-            home: HotFeedView(
-                model: HotFeedModel(service: HotFeedService()),
-                recommendedPostFeed: RecommendedPostFeedModel(service: RecommendedService()),
-                library: library,
-                detailService: detailService
-            ),
+            hotFeedModel: HotFeedModel(service: HotFeedService()),
+            recommendedPostFeed: RecommendedPostFeedModel(service: RecommendedService()),
             library: library,
             detailService: detailService
         )

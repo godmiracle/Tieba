@@ -3,18 +3,30 @@ import SwiftUI
 @MainActor
 struct AppRootView: View {
     @State private var selection = AppTab.home
-    private let home: HotFeedView
     @State private var library: LocalProfileLibraryModel
+    private let hotFeedModel: HotFeedModel
+    private let recommendedPostFeed: RecommendedPostFeedModel
     private let detailService: any TiebaReadOnlyServing
 
     init() {
         let library = LocalProfileLibraryModel()
         let detailService = URLSessionTiebaReadOnlyClient()
-        self.init(home: HotFeedView(library: library, detailService: detailService), library: library, detailService: detailService)
+        self.init(
+            hotFeedModel: HotFeedModel(),
+            recommendedPostFeed: RecommendedPostFeedModel(),
+            library: library,
+            detailService: detailService
+        )
     }
 
-    init(home: HotFeedView, library: LocalProfileLibraryModel, detailService: any TiebaReadOnlyServing) {
-        self.home = home
+    init(
+        hotFeedModel: HotFeedModel,
+        recommendedPostFeed: RecommendedPostFeedModel,
+        library: LocalProfileLibraryModel,
+        detailService: any TiebaReadOnlyServing
+    ) {
+        self.hotFeedModel = hotFeedModel
+        self.recommendedPostFeed = recommendedPostFeed
         self.detailService = detailService
         _library = State(initialValue: library)
     }
@@ -22,7 +34,12 @@ struct AppRootView: View {
     var body: some View {
         TabView(selection: $selection) {
             Tab("首页", systemImage: "house", value: .home) {
-                home
+                HotFeedView(
+                    model: hotFeedModel,
+                    recommendedPostFeed: recommendedPostFeed,
+                    library: library,
+                    detailService: detailService
+                )
                     .accessibilityIdentifier("tab-home")
             }
 
