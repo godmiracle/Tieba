@@ -2,13 +2,20 @@ import SwiftUI
 
 struct NativeThreadDetailView: View {
     @State private var model: NativeThreadDetailModel
+    @Bindable private var library: LocalProfileLibraryModel
 
-    init(thread: ThreadSummary) {
-        _model = State(initialValue: NativeThreadDetailModel(thread: thread))
+    init(
+        thread: ThreadSummary,
+        library: LocalProfileLibraryModel,
+        service: any TiebaReadOnlyServing
+    ) {
+        _model = State(initialValue: NativeThreadDetailModel(thread: thread, service: service))
+        self.library = library
     }
 
-    init(model: NativeThreadDetailModel) {
+    init(model: NativeThreadDetailModel, library: LocalProfileLibraryModel) {
         _model = State(initialValue: model)
+        self.library = library
     }
 
     var body: some View {
@@ -43,6 +50,16 @@ struct NativeThreadDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                Button(
+                    library.isFavorite(model.summary) ? "取消收藏" : "收藏",
+                    systemImage: library.isFavorite(model.summary) ? "bookmark.fill" : "bookmark"
+                ) {
+                    library.toggleFavorite(model.summary)
+                }
+                .accessibilityIdentifier("toggle-local-favorite")
+                .accessibilityLabel(library.isFavorite(model.summary) ? "取消本机收藏" : "收藏到本机")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Button("刷新", systemImage: "arrow.clockwise") {
                     Task { await model.reload() }
                 }
@@ -50,7 +67,17 @@ struct NativeThreadDetailView: View {
                 .accessibilityIdentifier("reload-native-thread")
             }
         }
-        .task { await model.loadIfNeeded() }
+        .task {
+            await model.loadIfNeeded()
+            recordSuccessfulVisitIfNeeded()
+        }
+        .onChange(of: model.state) { _, _ in recordSuccessfulVisitIfNeeded() }
+    }
+
+    private func recordSuccessfulVisitIfNeeded() {
+        if let thread = model.consumeSuccessfulVisit() {
+            library.recordVisit(thread)
+        }
     }
 
     private var postList: some View {

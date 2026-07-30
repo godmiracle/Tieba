@@ -5,6 +5,133 @@ import WebKit
 
 @MainActor
 @Suite(.serialized)
+struct LocalProfileLibraryTests {
+    @Test
+    func visitDeduplicatesCapsHistoryAndKeepsFavoritesWhenBrowsingIsCleared() {
+        let store = InMemoryLocalProfileLibraryStore()
+        let library = LocalProfileLibraryModel(store: store, historyLimit: 2)
+        let first = makeReadOnlyTestThread(id: 1)
+        let second = makeReadOnlyTestThread(id: 2)
+        let third = makeReadOnlyTestThread(id: 3)
+
+        library.recordVisit(first)
+        library.recordVisit(second)
+        library.recordVisit(first)
+        library.recordVisit(third)
+        library.toggleFavorite(first)
+        #expect(library.browsingRecords.count == 2)
+        #expect(Set(library.browsingRecords.map(\.id)).count == 2)
+        #expect(library.browsingRecords.contains(where: { $0.id == third.id }))
+        library.clearBrowsingRecords()
+
+        #expect(library.browsingRecords.isEmpty)
+        #expect(library.favoriteRecords.map(\.id) == [first.id])
+        #expect(store.loadFavoriteRecords().first?.snapshot.threadSummary == first)
+    }
+
+    @Test
+    func favoriteToggleAndClearAllPersistIndependentCollections() {
+        let store = InMemoryLocalProfileLibraryStore()
+        let library = LocalProfileLibraryModel(store: store)
+        let thread = makeReadOnlyTestThread(id: 42)
+
+        library.recordVisit(thread)
+        library.toggleFavorite(thread)
+        #expect(library.isFavorite(thread))
+        library.toggleFavorite(thread)
+        #expect(!library.isFavorite(thread))
+        #expect(library.browsingRecords.count == 1)
+        library.clearAllLocalData()
+        #expect(store.loadBrowsingRecords().isEmpty)
+        #expect(store.loadFavoriteRecords().isEmpty)
+    }
+
+    @Test
+    func restoredRecordsAreDeduplicatedSortedTrimmedAndWrittenBack() {
+        let older = makeReadOnlyTestThread(id: 1)
+        let duplicateNewer = makeReadOnlyTestThread(id: 1)
+        let newest = makeReadOnlyTestThread(id: 2)
+        let store = InMemoryLocalProfileLibraryStore(
+            browsing: [
+                .init(snapshot: .init(thread: older), lastViewedAt: .init(timeIntervalSince1970: 10)),
+                .init(snapshot: .init(thread: duplicateNewer), lastViewedAt: .init(timeIntervalSince1970: 30)),
+                .init(snapshot: .init(thread: newest), lastViewedAt: .init(timeIntervalSince1970: 20))
+            ],
+            favorites: [
+                .init(snapshot: .init(thread: older), favoritedAt: .init(timeIntervalSince1970: 10)),
+                .init(snapshot: .init(thread: duplicateNewer), favoritedAt: .init(timeIntervalSince1970: 30))
+            ]
+        )
+
+        let library = LocalProfileLibraryModel(store: store, historyLimit: 1)
+
+        #expect(library.browsingRecords.map(\.id) == [duplicateNewer.id])
+        #expect(library.favoriteRecords.map(\.id) == [duplicateNewer.id])
+        #expect(store.loadBrowsingRecords() == library.browsingRecords)
+        #expect(store.loadFavoriteRecords() == library.favoriteRecords)
+    }
+
+    @Test
+    func corruptedUserDefaultsCollectionDoesNotPreventOtherCollectionFromLoading() {
+        let suiteName = "TiebaTests.LocalProfileLibrary.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let favorite = LocalFavoriteRecord(
+            snapshot: .init(thread: makeReadOnlyTestThread(id: 8)),
+            favoritedAt: .init(timeIntervalSince1970: 8)
+        )
+        defaults.set(Data("not-json".utf8), forKey: UserDefaultsLocalProfileLibraryStore.Key.browsing)
+        defaults.set(try! JSONEncoder().encode([favorite]), forKey: UserDefaultsLocalProfileLibraryStore.Key.favorites)
+
+        let library = LocalProfileLibraryModel(store: UserDefaultsLocalProfileLibraryStore(defaults: defaults))
+
+        #expect(library.browsingRecords.isEmpty)
+        #expect(library.favoriteRecords == [favorite])
+    }
+
+    @Test
+    func nativeDetailOnlyConsumesLoadedOrEmptyOnceAndFavoritesDoNotReadOrWriteNetwork() async {
+        let summary = makeReadOnlyTestThread(id: 100)
+        let store = InMemoryLocalProfileLibraryStore()
+        let library = LocalProfileLibraryModel(store: store)
+        let fixture = MockTiebaReadOnlyService.fixture()
+        let readOnlyService = CountingDetailService(page: fixture.postPage)
+        let loaded = NativeThreadDetailModel(thread: summary, service: readOnlyService)
+        await loaded.loadIfNeeded()
+        if let visited = loaded.consumeSuccessfulVisit() { library.recordVisit(visited) }
+        #expect(loaded.consumeSuccessfulVisit() == nil)
+        #expect(library.browsingRecords.map(\.id) == [summary.id])
+
+        var emptyService = MockTiebaReadOnlyService.fixture()
+        emptyService.postPage = TiebaPostPage(
+            forum: emptyService.postPage.forum,
+            thread: emptyService.postPage.thread,
+            page: emptyService.postPage.page,
+            posts: []
+        )
+        let empty = NativeThreadDetailModel(thread: summary, service: emptyService)
+        await empty.loadIfNeeded()
+        #expect(empty.state == .empty)
+        #expect(empty.consumeSuccessfulVisit() == summary)
+        #expect(empty.consumeSuccessfulVisit() == nil)
+
+        var unavailableService = MockTiebaReadOnlyService.fixture()
+        unavailableService.error = TestError.offline
+        let failed = NativeThreadDetailModel(thread: summary, service: unavailableService)
+        await failed.loadIfNeeded()
+        #expect(failed.consumeSuccessfulVisit() == nil)
+
+        library.toggleFavorite(summary)
+        #expect(library.isFavorite(summary))
+        #expect(library.browsingRecords.map(\.id) == [summary.id])
+        library.toggleFavorite(summary)
+        #expect(!library.isFavorite(summary))
+        #expect(readOnlyService.postRequestCount == 1)
+    }
+}
+
+@MainActor
+@Suite(.serialized)
 struct RecommendedForumListModelTests {
     @Test
     func loadsAnonymousForumRecommendations() async {
@@ -1363,6 +1490,29 @@ private extension MockTiebaReadOnlyService {
             searchPage: TiebaSearchPage(page: page, results: [search])
         )
     }
+}
+
+@MainActor
+private final class CountingDetailService: TiebaReadOnlyServing {
+    private let page: TiebaPostPage
+    private var postRequests = 0
+
+    init(page: TiebaPostPage) {
+        self.page = page
+    }
+
+    func fetchPosts(_ request: TiebaPostPageRequest) async throws -> TiebaPostPage {
+        postRequests += 1
+        return page
+    }
+
+    var postRequestCount: Int { postRequests }
+    func fetchForumInfo(_ request: TiebaForumInfoRequest) async throws -> TiebaForumInfo { throw TestError.offline }
+    func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage { throw TestError.offline }
+    func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage { throw TestError.offline }
+    func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage { throw TestError.offline }
+    func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] { throw TestError.offline }
+    func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage { throw TestError.offline }
 }
 
 private extension Array where Element == TiebaContentFragment {

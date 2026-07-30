@@ -3,10 +3,24 @@ import Foundation
 
 @MainActor
 enum UITestingFixture {
-    static func makeHomeView() -> HotFeedView {
-        HotFeedView(
-            model: HotFeedModel(service: HotFeedService()),
-            recommendedPostFeed: RecommendedPostFeedModel(service: RecommendedService())
+    static func makeAppRootView() -> AppRootView {
+        let sample = ThreadSummary(
+            id: 20_260_700, forumName: "本机测试吧", title: "UI 测试本机资料帖",
+            summary: "固定本机资料样本。", authorName: "本机用户", avatarURL: nil,
+            replyCount: 1, agreeCount: 1, createdAt: .now
+        )
+        let store = InMemoryLocalProfileLibraryStore()
+        let library = LocalProfileLibraryModel(store: store)
+        let detailService = FixtureDetailService()
+        if !ProcessInfo.processInfo.arguments.contains("-ui-testing-empty-profile") {
+            library.recordVisit(sample)
+            library.toggleFavorite(sample)
+        }
+        return AppRootView(
+            hotFeedModel: HotFeedModel(service: HotFeedService()),
+            recommendedPostFeed: RecommendedPostFeedModel(service: RecommendedService()),
+            library: library,
+            detailService: detailService
         )
     }
 
@@ -39,6 +53,36 @@ enum UITestingFixture {
             default: .init(page: request.page, threads: [], hasMore: false)
             }
         }
+    }
+
+    private struct FixtureDetailService: TiebaReadOnlyServing {
+        private let forum = TiebaForumInfo(
+            id: 1, name: "本机测试吧", category: "", subcategory: "", avatarURL: nil,
+            slogan: "", memberCount: 0, postCount: 0, threadCount: 0, hasManagers: false
+        )
+        private let page = TiebaPageInfo(
+            pageSize: 30, currentPage: 1, totalCount: 1, totalPage: 1, hasMore: false, hasPrevious: false
+        )
+
+        func fetchPosts(_ request: TiebaPostPageRequest) async throws -> TiebaPostPage {
+            let thread = TiebaReadOnlyThread(
+                id: request.threadID, forumID: 1, forumName: "本机测试吧", title: "UI 测试本机资料帖",
+                summary: "固定本机详情样本。", authorName: "本机用户", replyCount: 1,
+                viewCount: 1, createdAt: nil, updatedAt: nil, isPinned: false, isGood: false
+            )
+            let post = TiebaPost(
+                id: request.threadID, threadID: request.threadID, floor: 1, authorID: 1,
+                authorName: "本机用户", createdAt: nil, fragments: [.text("固定原生详情内容。")], commentCount: 0
+            )
+            return TiebaPostPage(forum: forum, thread: thread, page: page, posts: [post])
+        }
+
+        func fetchForumInfo(_ request: TiebaForumInfoRequest) async throws -> TiebaForumInfo { throw TiebaReadOnlyClientError.emptyContent }
+        func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage { throw TiebaReadOnlyClientError.emptyContent }
+        func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage { throw TiebaReadOnlyClientError.emptyContent }
+        func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage { throw TiebaReadOnlyClientError.emptyContent }
+        func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] { [] }
+        func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage { .init(page: request.page, threads: [], hasMore: false) }
     }
 
     private struct HotFeedService: HotFeedServing {

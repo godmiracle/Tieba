@@ -16,17 +16,18 @@ final class NativeThreadDetailModel {
     private(set) var posts: [TiebaPost] = []
     private(set) var state: NativeThreadDetailLoadState = .idle
 
-    private let summary: ThreadSummary
+    private let threadSummary: ThreadSummary
     private let service: any TiebaReadOnlyServing
     private var hasLoaded = false
+    private var hasRecordedSuccessfulVisit = false
 
     init(thread: ThreadSummary) {
-        self.summary = thread
+        self.threadSummary = thread
         self.service = URLSessionTiebaReadOnlyClient()
     }
 
     init(thread: ThreadSummary, service: any TiebaReadOnlyServing) {
-        self.summary = thread
+        self.threadSummary = thread
         self.service = service
     }
 
@@ -34,7 +35,15 @@ final class NativeThreadDetailModel {
         if let thread, !thread.title.isEmpty {
             return thread.title
         }
-        return summary.title
+        return threadSummary.title
+    }
+
+    var summary: ThreadSummary { threadSummary }
+
+    func consumeSuccessfulVisit() -> ThreadSummary? {
+        guard !hasRecordedSuccessfulVisit, (state == .loaded || state == .empty) else { return nil }
+        hasRecordedSuccessfulVisit = true
+        return threadSummary
     }
 
     func loadIfNeeded() async {
@@ -47,7 +56,7 @@ final class NativeThreadDetailModel {
         state = .loading
         do {
             let page = try await service.fetchPosts(.init(
-                threadID: summary.id,
+                threadID: threadSummary.id,
                 page: 1,
                 pageSize: 30,
                 onlyThreadAuthor: false
