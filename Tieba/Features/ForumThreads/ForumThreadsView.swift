@@ -3,6 +3,7 @@ import Observation
 
 @MainActor
 struct ForumThreadsView: View {
+    @Environment(\.readingThemeStore) private var readingThemeStore
     let forum: TiebaRecommendedForum
     @State private var model: ForumThreadsModel
     private let library: LocalProfileLibraryModel
@@ -10,6 +11,8 @@ struct ForumThreadsView: View {
     private let loginModel: AccountLoginModel?
     private let favoritesModel: AuthenticatedFavoritesModel?
     private let accountGeneration: Int?
+
+    private var theme: ReadingTheme { readingThemeStore.theme }
 
     init(
         forum: TiebaRecommendedForum,
@@ -31,6 +34,7 @@ struct ForumThreadsView: View {
 
     var body: some View {
         content
+            .background(theme.palette.pageBackground.ignoresSafeArea())
             .navigationTitle(forum.name + "吧")
             .accessibilityIdentifier("forum-threads-\(forum.id)")
             .navigationBarTitleDisplayMode(.inline)
@@ -77,6 +81,7 @@ struct ForumThreadsView: View {
                 .accessibilityIdentifier("forum-thread-row-\(thread.id)")
             }
             .listStyle(.plain)
+            .readingListAppearance(theme)
         }
     }
 }
@@ -129,17 +134,21 @@ final class ForumThreadsModel {
 }
 
 private struct ForumThreadRow: View {
+    @Environment(\.readingThemeStore) private var readingThemeStore
     let thread: ThreadSummary
+
+    private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(thread.title)
                 .font(.headline)
+                .foregroundStyle(palette.primaryText)
                 .lineLimit(3)
             if !thread.summary.isEmpty {
                 Text(thread.summary)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
                     .lineLimit(2)
             }
             HStack {
@@ -148,7 +157,7 @@ private struct ForumThreadRow: View {
                 Label(thread.replyCount.formatted(.number.notation(.compactName)), systemImage: "bubble.right")
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(palette.secondaryText)
         }
         .padding(.vertical, 4)
     }

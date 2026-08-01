@@ -158,6 +158,25 @@ final class TiebaUITests: XCTestCase {
     }
 
     @MainActor
+    func testReadingThemeSettingsIsTheSingleDiscoverableEntry() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-reset-reading-theme"])
+        XCTAssertFalse(app.buttons["reading-theme-menu"].exists, "首页不应再显示重复的阅读主题工具栏入口")
+
+        app.tabBars.buttons["我的"].tap()
+        let picker = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "profile-reading-theme-picker"))
+            .firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 5), "我的页面未提供唯一的阅读主题设置入口")
+
+        picker.tap()
+        let darkTheme = app.buttons["深色阅读"]
+        XCTAssertTrue(darkTheme.waitForExistence(timeout: 5), "阅读主题设置缺少深色阅读选项")
+        XCTAssertTrue(app.buttons["护眼浅色"].exists, "阅读主题设置缺少护眼浅色选项")
+        XCTAssertTrue(app.buttons["跟随系统"].exists, "阅读主题设置缺少跟随系统选项")
+        darkTheme.tap()
+    }
+
+    @MainActor
     func testLocalProfileFixtureOpensDetailAndClearsBrowsing() throws {
         let app = launchFixtureApp()
         app.tabBars.buttons["我的"].tap()

@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 struct AppRootView: View {
     @State private var selection = AppTab.home
+    @State private var readingThemeStore = ReadingThemeStore()
     @State private var library: LocalProfileLibraryModel
     @State private var accountLogin: AccountLoginModel
     @State private var authenticatedProfile: AuthenticatedProfileModel
@@ -99,6 +100,9 @@ struct AppRootView: View {
             }.accessibilityIdentifier("tab-profile")
         }
         .tabBarMinimizeBehavior(.onScrollDown)
+        .tint(readingThemeStore.theme.palette.accent)
+        .preferredColorScheme(readingThemeStore.theme.preferredColorScheme)
+        .environment(\.readingThemeStore, readingThemeStore)
         .onChange(of: accountLogin.sessionGeneration) { _, _ in
             authenticatedProfile.clear()
             followedForums.clear()

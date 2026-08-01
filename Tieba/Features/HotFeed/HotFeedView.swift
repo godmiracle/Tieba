@@ -2,6 +2,7 @@ import SwiftUI
 
 @MainActor
 struct HotFeedView: View {
+    @Environment(\.readingThemeStore) private var readingThemeStore
     @State private var model: HotFeedModel
     @State private var recommendedPostFeed: RecommendedPostFeedModel
     @State private var source: HomeSource = .recommendation
@@ -11,6 +12,8 @@ struct HotFeedView: View {
     private let loginModel: AccountLoginModel?
     private let favoritesModel: AuthenticatedFavoritesModel?
     private let accountGeneration: Int?
+
+    private var theme: ReadingTheme { readingThemeStore.theme }
 
     init(
         model: HotFeedModel,
@@ -61,7 +64,9 @@ struct HotFeedView: View {
                         .refreshable { await recommendedPostFeed.refresh() }
                 }
             }
+            .background(theme.palette.pageBackground)
             .navigationTitle("首页")
+            .navigationBarTitleDisplayMode(.inline)
             .onChange(of: source) { _, newSource in
                 if newSource == .recommendation {
                     recommendationHasUserScrolled = false
@@ -186,6 +191,7 @@ struct HotFeedView: View {
                 }
             }
             .listStyle(.plain)
+            .readingListAppearance(theme)
             // SwiftUI may eagerly call `onAppear` for rows outside the viewport.
             // Do not turn that prefetch into an unsolicited page request; the
             // first automatic append is enabled only after a real list drag.
@@ -244,6 +250,7 @@ struct HotFeedView: View {
             }
         }
         .listStyle(.plain)
+        .readingListAppearance(theme)
         .navigationDestination(for: ThreadSummary.self) { thread in
             NativeThreadDetailView(
                 thread: thread,
@@ -265,9 +272,12 @@ struct HotFeedView: View {
 }
 
 private struct TopicStrip: View {
+    @Environment(\.readingThemeStore) private var readingThemeStore
     let topics: [HotTopic]
     let selectedTopicID: HotTopic.ID?
     let onSelect: (HotTopic) -> Void
+
+    private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
 
     var body: some View {
         ScrollView(.horizontal) {
@@ -283,27 +293,28 @@ private struct TopicStrip: View {
                                     .scaledToFill()
                             } placeholder: {
                                 Rectangle()
-                                    .fill(.tertiary)
+                                    .fill(palette.placeholder)
                             }
                             .frame(width: 180, height: 100)
                             .clipShape(.rect(cornerRadius: 16))
 
                             Text("#\(topic.rank) · \(topic.title)")
                                 .font(.headline)
+                                .foregroundStyle(palette.primaryText)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.leading)
 
                             Text(topic.discussionCount, format: .number.notation(.compactName))
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(palette.secondaryText)
                                 .contentTransition(.numericText())
                         }
                         .frame(width: 180, alignment: .leading)
                         .padding(10)
                         .background(
                             selectedTopicID == topic.id
-                                ? Color.accentColor.opacity(0.12)
-                                : Color(uiColor: .secondarySystemBackground),
+                                ? palette.selectedSurface
+                                : palette.surface,
                             in: .rect(cornerRadius: 22)
                         )
                     }
@@ -321,7 +332,10 @@ private struct TopicStrip: View {
 }
 
 private struct ThreadRow: View {
+    @Environment(\.readingThemeStore) private var readingThemeStore
     let thread: ThreadSummary
+
+    private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -333,31 +347,32 @@ private struct ThreadRow: View {
                 } placeholder: {
                     Image(systemName: "person.crop.circle.fill")
                         .resizable()
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(palette.tertiaryText)
                 }
                 .frame(width: 28, height: 28)
                 .clipShape(.circle)
 
                 Text(thread.forumName + "吧")
                     .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.primaryText)
 
                 Text("·")
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(palette.tertiaryText)
 
                 Text(thread.createdAt, style: .relative)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
             }
 
             Text(thread.title)
                 .font(.headline)
-                .foregroundStyle(.primary)
+                .foregroundStyle(palette.primaryText)
                 .lineLimit(3)
 
             if !thread.summary.isEmpty {
                 Text(thread.summary)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
                     .lineLimit(3)
             }
 
@@ -375,7 +390,7 @@ private struct ThreadRow: View {
                 )
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(palette.secondaryText)
         }
         .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
@@ -383,22 +398,26 @@ private struct ThreadRow: View {
 }
 
 private struct HotFeedSkeleton: View {
+    @Environment(\.readingThemeStore) private var readingThemeStore
+
+    private var placeholder: Color { readingThemeStore.theme.palette.placeholder }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             RoundedRectangle(cornerRadius: 22)
-                .fill(.tertiary)
+                .fill(placeholder)
                 .frame(height: 150)
 
             ForEach(0..<5, id: \.self) { _ in
                 VStack(alignment: .leading, spacing: 10) {
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(.tertiary)
+                        .fill(placeholder)
                         .frame(width: 120, height: 14)
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(.tertiary)
+                        .fill(placeholder)
                         .frame(height: 22)
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(.tertiary)
+                        .fill(placeholder)
                         .frame(width: 240, height: 16)
                 }
             }

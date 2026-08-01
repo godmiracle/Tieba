@@ -1,7 +1,53 @@
 import Foundation
 import Testing
+import SwiftUI
 import WebKit
 @testable import Tieba
+
+@Suite
+struct ReadingThemeStoreTests {
+    @Test
+    func defaultsToLightWhenPreferenceIsMissing() {
+        let defaults = makeDefaults()
+        let store = ReadingThemeStore(defaults: defaults)
+
+        #expect(store.theme == .light)
+        #expect(ReadingTheme.allCases.map(\.title) == ["跟随系统", "护眼浅色", "深色阅读"])
+    }
+
+    @Test
+    func persistsAndRestoresSelectedTheme() {
+        let defaults = makeDefaults()
+        let store = ReadingThemeStore(defaults: defaults)
+
+        store.setTheme(.dark)
+
+        #expect(defaults.string(forKey: ReadingThemeStore.storageKey) == ReadingTheme.dark.rawValue)
+        #expect(ReadingThemeStore(defaults: defaults).theme == .dark)
+    }
+
+    @Test
+    func invalidStoredThemeFallsBackToLight() {
+        let defaults = makeDefaults()
+        defaults.set("invalid-theme", forKey: ReadingThemeStore.storageKey)
+
+        #expect(ReadingThemeStore(defaults: defaults).theme == .light)
+    }
+
+    @Test
+    func themesMapToExpectedSystemAppearance() {
+        #expect(ReadingTheme.system.preferredColorScheme == nil)
+        #expect(ReadingTheme.light.preferredColorScheme == .light)
+        #expect(ReadingTheme.dark.preferredColorScheme == .dark)
+    }
+
+    private func makeDefaults() -> UserDefaults {
+        let suiteName = "TiebaTests.ReadingTheme.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        return defaults
+    }
+}
 
 @MainActor
 @Suite(.serialized)

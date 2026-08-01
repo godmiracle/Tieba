@@ -2,12 +2,15 @@ import SwiftUI
 
 @MainActor
 struct NativeThreadDetailView: View {
+    @Environment(\.readingThemeStore) private var readingThemeStore
     @State private var model: NativeThreadDetailModel
     @Bindable private var library: LocalProfileLibraryModel
     private let loginModel: AccountLoginModel?
     private let favoritesModel: AuthenticatedFavoritesModel?
     private let accountGeneration: Int?
     @State private var favoriteError: String?
+
+    private var theme: ReadingTheme { readingThemeStore.theme }
 
     init(
         thread: ThreadSummary,
@@ -36,8 +39,18 @@ struct NativeThreadDetailView: View {
         Group {
             switch model.state {
             case .idle, .loading:
-                ProgressView("正在加载帖子内容…")
-                    .accessibilityIdentifier("native-thread-detail")
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .tint(theme.palette.accent)
+                    Text("正在加载帖子内容…")
+                        .font(.body)
+                        .foregroundStyle(theme.palette.secondaryText)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(theme.palette.pageBackground)
+                .accessibilityIdentifier("native-thread-detail")
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("正在加载帖子内容")
             case .loaded:
                 postList
                     .accessibilityIdentifier("native-thread-detail")
@@ -60,8 +73,11 @@ struct NativeThreadDetailView: View {
                 .accessibilityIdentifier("native-thread-detail")
             }
         }
+        .background(theme.palette.pageBackground.ignoresSafeArea())
         .navigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
+        .preferredColorScheme(theme.preferredColorScheme)
+        .tint(theme.palette.accent)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if let favoritesModel, let accountGeneration {
@@ -130,8 +146,10 @@ struct NativeThreadDetailView: View {
             if let thread = model.thread, !thread.summary.isEmpty {
                 Section {
                     Text(thread.summary)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .font(.body)
+                        .foregroundStyle(theme.palette.secondaryText)
+                        .lineSpacing(4)
+                        .padding(.vertical, 4)
                 }
             }
 
@@ -142,26 +160,34 @@ struct NativeThreadDetailView: View {
             }
         }
         .listStyle(.plain)
+        .readingListAppearance(theme)
         .accessibilityIdentifier("native-thread-content")
     }
 }
 
 private struct NativeThreadPostRow: View {
+    @Environment(\.readingThemeStore) private var readingThemeStore
     let post: TiebaPost
+
+    private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(post.authorName.isEmpty ? "匿名用户" : post.authorName)
                     .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.primaryText)
                 Spacer()
                 Text("\(post.floor) 楼")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.tertiaryText)
             }
 
             if !post.plainText.isEmpty {
                 Text(post.plainText)
+                    .font(.body)
+                    .foregroundStyle(palette.primaryText)
+                    .lineSpacing(6)
                     .textSelection(.enabled)
             }
 
@@ -171,6 +197,7 @@ private struct NativeThreadPostRow: View {
                         image.resizable().scaledToFit()
                     } placeholder: {
                         ProgressView()
+                            .tint(palette.accent)
                     }
                     .clipShape(.rect(cornerRadius: 10))
                 }
@@ -179,10 +206,10 @@ private struct NativeThreadPostRow: View {
             if let createdAt = post.createdAt {
                 Text(createdAt, style: .relative)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.tertiaryText)
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 12)
         .accessibilityElement(children: .combine)
     }
 }

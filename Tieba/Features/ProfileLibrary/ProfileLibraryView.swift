@@ -2,6 +2,7 @@ import SwiftUI
 
 @MainActor
 struct ProfileLibraryView: View {
+    @Environment(\.readingThemeStore) private var readingThemeStore
     @Bindable var library: LocalProfileLibraryModel
     private let detailService: any TiebaReadOnlyServing
     private let loginModel: AccountLoginModel
@@ -9,6 +10,8 @@ struct ProfileLibraryView: View {
     private let favoritesModel: AuthenticatedFavoritesModel?
     private let accountGeneration: Int?
     @State private var clearConfirmation: ClearConfirmation?
+
+    private var theme: ReadingTheme { readingThemeStore.theme }
 
     init(
         library: LocalProfileLibraryModel,
@@ -68,9 +71,22 @@ struct ProfileLibraryView: View {
                     }
                     .accessibilityIdentifier("profile-browsing-entry")
                 }
+
+                Section("阅读设置") {
+                    Picker("阅读主题", selection: themeSelection) {
+                        ForEach(ReadingTheme.allCases) { theme in
+                            Label(theme.title, systemImage: theme.systemImage)
+                                .tag(theme)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("profile-reading-theme-picker")
+                }
             }
             .listStyle(.insetGrouped)
+            .readingListAppearance(theme)
             .navigationTitle("我的")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("本机资料", systemImage: "ellipsis.circle") {
@@ -98,6 +114,13 @@ struct ProfileLibraryView: View {
             }
         }
         .accessibilityIdentifier("profile-library")
+    }
+
+    private var themeSelection: Binding<ReadingTheme> {
+        Binding(
+            get: { readingThemeStore.theme },
+            set: { readingThemeStore.setTheme($0) }
+        )
     }
 
     private enum ClearConfirmation: Equatable {
@@ -131,12 +154,15 @@ private enum LocalProfileRecordsKind: Hashable {
 
 @MainActor
 private struct LocalProfileRecordsView: View {
+    @Environment(\.readingThemeStore) private var readingThemeStore
     let kind: LocalProfileRecordsKind
     @Bindable var library: LocalProfileLibraryModel
     private let detailService: any TiebaReadOnlyServing
     private let loginModel: AccountLoginModel
     private let favoritesModel: AuthenticatedFavoritesModel?
     private let accountGeneration: Int?
+
+    private var theme: ReadingTheme { readingThemeStore.theme }
 
     init(
         kind: LocalProfileRecordsKind,
@@ -159,6 +185,7 @@ private struct LocalProfileRecordsView: View {
             browsingContent
         }
         .listStyle(.insetGrouped)
+        .readingListAppearance(theme)
         .navigationTitle(kind.title)
         .accessibilityIdentifier(kind.listAccessibilityIdentifier)
     }
@@ -189,24 +216,28 @@ private struct LocalProfileRecordsView: View {
 }
 
 private struct ProfileLibraryEntryRow: View {
+    @Environment(\.readingThemeStore) private var readingThemeStore
     let title: String
     let systemImage: String
     let count: Int
     let description: String
 
+    private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
+
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: systemImage)
                 .font(.title3)
-                .foregroundStyle(.tint)
+                .foregroundStyle(palette.accent)
                 .frame(width: 28)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.headline)
+                    .foregroundStyle(palette.primaryText)
                 Text("\(count) 条 · \(description)")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
             }
         }
         .padding(.vertical, 4)
@@ -216,11 +247,14 @@ private struct ProfileLibraryEntryRow: View {
 
 @MainActor
 private struct ProfileFavoritesView: View {
+    @Environment(\.readingThemeStore) private var readingThemeStore
     let model: AuthenticatedFavoritesModel?
     let generation: Int?
     let loginModel: AccountLoginModel
     @Bindable var library: LocalProfileLibraryModel
     private let detailService: any TiebaReadOnlyServing
+
+    private var theme: ReadingTheme { readingThemeStore.theme }
 
     init(
         model: AuthenticatedFavoritesModel?,
@@ -300,6 +334,7 @@ private struct ProfileFavoritesView: View {
                 }
             }
             .listStyle(.plain)
+            .readingListAppearance(theme)
             .accessibilityIdentifier("profile-favorites-list")
             .refreshable { await model.reload(generation: generation) }
         }
@@ -324,20 +359,23 @@ private struct ProfileFavoritesView: View {
 }
 
 private struct ProfileLibraryThreadRow: View {
+    @Environment(\.readingThemeStore) private var readingThemeStore
     let thread: ThreadSummary
     let timestamp: Date
 
+    private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(thread.title).font(.headline).lineLimit(2)
-            if !thread.summary.isEmpty { Text(thread.summary).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
+            Text(thread.title).font(.headline).foregroundStyle(palette.primaryText).lineLimit(2)
+            if !thread.summary.isEmpty { Text(thread.summary).font(.subheadline).foregroundStyle(palette.secondaryText).lineLimit(2) }
             HStack {
                 Text(thread.forumName + "吧")
                 Spacer()
                 Text(timestamp, style: .relative)
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(palette.secondaryText)
         }
         .padding(.vertical, 3)
         .accessibilityElement(children: .combine)

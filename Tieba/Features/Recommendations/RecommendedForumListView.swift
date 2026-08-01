@@ -2,12 +2,15 @@ import SwiftUI
 
 @MainActor
 struct RecommendedForumListView: View {
+    @Environment(\.readingThemeStore) private var readingThemeStore
     @State private var model: RecommendedForumListModel
     private let library: LocalProfileLibraryModel
     private let detailService: any TiebaReadOnlyServing
     private let loginModel: AccountLoginModel?
     private let favoritesModel: AuthenticatedFavoritesModel?
     private let accountGeneration: Int?
+
+    private var theme: ReadingTheme { readingThemeStore.theme }
 
     init(
         model: RecommendedForumListModel,
@@ -27,6 +30,7 @@ struct RecommendedForumListView: View {
 
     var body: some View {
         content
+            .background(theme.palette.pageBackground.ignoresSafeArea())
             .refreshable { await model.reload() }
             .task { await model.loadIfNeeded() }
     }
@@ -80,13 +84,17 @@ struct RecommendedForumListView: View {
                 }
             }
             .listStyle(.plain)
+            .readingListAppearance(theme)
             .accessibilityIdentifier("system-recommended-forums")
         }
     }
 }
 
 private struct RecommendedForumRow: View {
+    @Environment(\.readingThemeStore) private var readingThemeStore
     let forum: TiebaRecommendedForum
+
+    private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -97,24 +105,25 @@ private struct RecommendedForumRow: View {
                     .resizable()
                     .scaledToFit()
                     .padding(10)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(palette.tertiaryText)
             }
             .frame(width: 52, height: 52)
-            .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 14))
+            .background(palette.surface, in: .rect(cornerRadius: 14))
             .clipShape(.rect(cornerRadius: 14))
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(forum.name + "吧")
                     .font(.headline)
+                    .foregroundStyle(palette.primaryText)
                 if !forum.slogan.isEmpty {
                     Text(forum.slogan)
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.secondaryText)
                         .lineLimit(2)
                 }
                 Text("\(forum.memberCount.formatted(.number.notation(.compactName))) 人关注")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(palette.tertiaryText)
             }
         }
         .padding(.vertical, 3)

@@ -4,6 +4,9 @@ import Foundation
 @MainActor
 enum UITestingFixture {
     static func makeAppRootView() -> AppRootView {
+        if ProcessInfo.processInfo.arguments.contains("-ui-testing-reset-reading-theme") {
+            UserDefaults.standard.removeObject(forKey: ReadingThemeStore.storageKey)
+        }
         let accountMode = fixtureAccountMode()
         let sample = ThreadSummary(
             id: 20_260_700, forumName: "本机测试吧", title: "UI 测试本机资料帖",

@@ -84,7 +84,12 @@ final class FollowedForumsModel {
             await onExpired()
         } catch {
             guard isCurrent(request, generation: generation) else { return }
-            if forums.isEmpty { state = .failed((error as? LocalizedError)?.errorDescription ?? "关注吧暂时无法加载，请稍后重试。") }
+            if forums.isEmpty {
+                // 预加载失败后保留错误态，进入“关注”页时由用户显式点击重试，
+                // 避免页面出现的 task 把预加载失败静默重试掉。
+                loadedGeneration = generation
+                state = .failed((error as? LocalizedError)?.errorDescription ?? "关注吧暂时无法加载，请稍后重试。")
+            }
         }
     }
     func loadMore(generation: Int) async {

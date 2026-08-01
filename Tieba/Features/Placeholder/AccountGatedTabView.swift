@@ -44,9 +44,12 @@ enum AccountGatedTab: CaseIterable {
 
 @MainActor
 struct AccountGatedTabView: View {
+    @Environment(\.readingThemeStore) private var readingThemeStore
     let tab: AccountGatedTab
     let loginModel: AccountLoginModel
     @State private var showsLogoutConfirmation = false
+
+    private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
 
     var body: some View {
         @Bindable var loginModel = loginModel
@@ -54,22 +57,24 @@ struct AccountGatedTabView: View {
             VStack(spacing: 16) {
                 Image(systemName: tab.symbol)
                     .font(.system(size: 40))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.tertiaryText)
                 Text(tab.title)
                     .font(.title2.bold())
+                    .foregroundStyle(palette.primaryText)
                 Text(tab.message)
+                    .foregroundStyle(palette.secondaryText)
                     .multilineTextAlignment(.center)
                 VStack(spacing: 6) {
                     Text(loginModel.state.title)
                         .font(.headline)
                     Text(loginModel.state.detail)
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.secondaryText)
                         .multilineTextAlignment(.center)
                 }
                 if loginModel.state == .authenticated {
                     Text("已验证，功能即将开放")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.secondaryText)
                         .accessibilityIdentifier("account-gate-authenticated")
                     Button("退出登录", role: .destructive) {
                         showsLogoutConfirmation = true
@@ -93,11 +98,13 @@ struct AccountGatedTabView: View {
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(palette.pageBackground.ignoresSafeArea())
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(tab.accessibilityIdentifier)
             .accessibilityLabel("\(tab.title)，\(loginModel.state.title)")
             .accessibilityValue(loginModel.state.detail)
             .navigationTitle(tab.title)
+            .navigationBarTitleDisplayMode(.inline)
             .confirmationDialog("确认退出登录？", isPresented: $showsLogoutConfirmation, titleVisibility: .visible) {
                 Button("确认退出登录", role: .destructive) {
                     Task { await loginModel.logout() }
