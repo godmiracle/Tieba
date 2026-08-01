@@ -20,12 +20,10 @@ enum UITestingFixture {
             library.recordVisit(sample)
         }
         let accountLogin = fixtureAccountLoginModel(mode: accountMode)
-        let accountService = accountMode.isAuthenticated
-            ? FixtureAuthenticatedAccountService(
-                mode: accountMode,
-                initialFavorite: ProcessInfo.processInfo.arguments.contains("-ui-testing-empty-profile") ? nil : .init(thread: sample, postID: sample.id, savedAt: .now)
-            )
-            : nil
+        let accountService = FixtureAuthenticatedAccountService(
+            mode: accountMode,
+            initialFavorite: ProcessInfo.processInfo.arguments.contains("-ui-testing-empty-profile") ? nil : .init(thread: sample, postID: sample.id, savedAt: .now)
+        )
         return AppRootView(
             hotFeedModel: HotFeedModel(service: HotFeedService()),
             recommendedPostFeed: RecommendedPostFeedModel(
@@ -170,6 +168,29 @@ enum UITestingFixture {
         func fetchFavoriteThreads(offset: Int, pageSize: Int) async throws -> AuthenticatedFavoriteThreadsPage {
             if mode == .expired { throw AuthenticatedTiebaClientError.expired }
             return await state.favoritePage(offset: offset, pageSize: pageSize)
+        }
+
+        func fetchMessages(kind: AuthenticatedMessageKind, page: Int, pageSize: Int) async throws -> AuthenticatedMessagesPage {
+            if mode == .expired { throw AuthenticatedTiebaClientError.expired }
+            if mode == .empty {
+                return .init(page: page, messages: [], hasMore: false)
+            }
+            let isReply = kind == .replies
+            let message = AuthenticatedMessage(
+                id: "fixture-\(kind.rawValue)-1",
+                senderName: isReply ? "回复测试用户" : "提到测试用户",
+                senderAvatarURL: nil,
+                content: isReply ? "这是一条回复我的测试消息。" : "这是一条提到我的测试消息。",
+                quotedContent: nil,
+                forumID: 1,
+                forumName: "本机测试吧",
+                threadID: 20_260_700,
+                postID: 20_260_701,
+                threadTitle: "UI 测试本机资料帖",
+                createdAt: .now,
+                isComment: false
+            )
+            return .init(page: page, messages: page == 1 ? [message] : [], hasMore: false)
         }
 
         func addFavorite(threadID: Int64, postID: Int64) async throws {

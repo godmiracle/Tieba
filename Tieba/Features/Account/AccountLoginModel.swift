@@ -130,7 +130,7 @@ enum AccountLoginState: Equatable {
         case .presenting: "仅显示官方页面；不会由本应用收集账号、密码或验证码。"
         case .needsVerification: "请在官方页面手动完成验证码或设备验证，也可随时取消。"
         case .validating: "只有通过只读验证的最小会话才会保存。"
-        case .authenticated: "登录已验证；关注吧和个人资料已启用，消息功能仍未开放。"
+        case .authenticated: "登录已验证；关注吧、个人资料和消息已启用。"
         case .cancelled: "本次未写入 Keychain 会话；官方页面的登录状态会保留，可稍后继续。"
         case .unavailable: "官方页面或最小会话暂不可验证，未写入 Keychain；官方页面状态会保留。"
         case .locked: "请解锁设备后重新检查；系统不会改用较弱的存储。"

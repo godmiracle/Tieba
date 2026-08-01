@@ -9,6 +9,7 @@ struct AppRootView: View {
     @State private var authenticatedProfile: AuthenticatedProfileModel
     @State private var followedForums: FollowedForumsModel
     @State private var authenticatedFavorites: AuthenticatedFavoritesModel
+    @State private var authenticatedMessages: AuthenticatedMessagesModel
     @State private var activatedAccountGeneration: Int?
     private let hotFeedModel: HotFeedModel
     private let recommendedPostFeed: RecommendedPostFeedModel
@@ -48,6 +49,7 @@ struct AppRootView: View {
         _authenticatedProfile = State(initialValue: AuthenticatedProfileModel(service: service, onExpired: { await accountLogin.expire() }, isAccountGenerationCurrent: { generation in accountLogin.state == .authenticated && accountLogin.sessionGeneration == generation }))
         _followedForums = State(initialValue: FollowedForumsModel(service: service, onExpired: { await accountLogin.expire() }, isAccountGenerationCurrent: { generation in accountLogin.state == .authenticated && accountLogin.sessionGeneration == generation }))
         _authenticatedFavorites = State(initialValue: AuthenticatedFavoritesModel(service: service, onExpired: { await accountLogin.expire() }, isAccountGenerationCurrent: { generation in accountLogin.state == .authenticated && accountLogin.sessionGeneration == generation }))
+        _authenticatedMessages = State(initialValue: AuthenticatedMessagesModel(service: service, onExpired: { await accountLogin.expire() }, isAccountGenerationCurrent: { generation in accountLogin.state == .authenticated && accountLogin.sessionGeneration == generation }))
     }
 
     var body: some View {
@@ -81,9 +83,21 @@ struct AppRootView: View {
             }.accessibilityIdentifier("tab-following")
 
             Tab("消息", systemImage: "bell", value: .messages) {
-                AccountGatedTabView(tab: .messages, loginModel: accountLogin)
-                    .accessibilityIdentifier("tab-messages")
-            }
+                if accountLogin.state == .authenticated {
+                    NavigationStack {
+                        AuthenticatedMessagesView(
+                            model: authenticatedMessages,
+                            generation: accountLogin.sessionGeneration,
+                            library: library,
+                            detailService: detailService,
+                            loginModel: accountLogin,
+                            favoritesModel: authenticatedFavorites
+                        )
+                    }
+                } else {
+                    AccountGatedTabView(tab: .messages, loginModel: accountLogin)
+                }
+            }.accessibilityIdentifier("tab-messages")
 
             Tab("我的", systemImage: "person", value: .profile) {
                 ProfileLibraryView(
@@ -99,7 +113,6 @@ struct AppRootView: View {
                 .id(accountLogin.sessionGeneration)
             }.accessibilityIdentifier("tab-profile")
         }
-        .tabBarMinimizeBehavior(.onScrollDown)
         .tint(readingThemeStore.theme.palette.accent)
         .preferredColorScheme(readingThemeStore.theme.preferredColorScheme)
         .environment(\.readingThemeStore, readingThemeStore)
@@ -107,6 +120,7 @@ struct AppRootView: View {
             authenticatedProfile.clear()
             followedForums.clear()
             authenticatedFavorites.clear()
+            authenticatedMessages.clear()
             activatedAccountGeneration = nil
             guard accountLogin.state == .authenticated else { return }
             Task { await activateAuthenticatedAccount() }

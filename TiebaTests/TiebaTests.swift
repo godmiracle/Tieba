@@ -318,7 +318,7 @@ struct RecommendedPostFeedModelTests {
 struct AccountGatedTabTests {
     @Test(arguments: [
         (AccountGatedTab.following, "登录后可查看已关注贴吧的新帖。", "account-gate-following"),
-        (AccountGatedTab.messages, "登录后可查看回复、@、赞和系统通知。", "account-gate-messages"),
+        (AccountGatedTab.messages, "登录后可查看回复我的和提到我的消息。", "account-gate-messages"),
         (AccountGatedTab.profile, "登录后可管理关注吧、粉丝、会贴或个人内容、收藏和浏览记录。", "account-gate-profile")
     ])
     func accountTabsDescribeOnlyTheirFutureAuthenticatedCapabilities(

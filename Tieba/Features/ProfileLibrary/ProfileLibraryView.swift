@@ -10,6 +10,7 @@ struct ProfileLibraryView: View {
     private let favoritesModel: AuthenticatedFavoritesModel?
     private let accountGeneration: Int?
     @State private var clearConfirmation: ClearConfirmation?
+    @State private var showsLogoutConfirmation = false
 
     private var theme: ReadingTheme { readingThemeStore.theme }
 
@@ -82,6 +83,15 @@ struct ProfileLibraryView: View {
                     .pickerStyle(.menu)
                     .accessibilityIdentifier("profile-reading-theme-picker")
                 }
+
+                if loginModel.state == .authenticated {
+                    Section("账户") {
+                        Button("退出登录", role: .destructive) {
+                            showsLogoutConfirmation = true
+                        }
+                        .accessibilityIdentifier("account-logout")
+                    }
+                }
             }
             .listStyle(.insetGrouped)
             .readingListAppearance(theme)
@@ -111,6 +121,15 @@ struct ProfileLibraryView: View {
                     .accessibilityIdentifier(clearConfirmation.accessibilityIdentifier)
                 }
                 Button("取消", role: .cancel) { clearConfirmation = nil }
+            }
+            .confirmationDialog("确认退出登录？", isPresented: $showsLogoutConfirmation, titleVisibility: .visible) {
+                Button("确认退出登录", role: .destructive) {
+                    Task { await loginModel.logout() }
+                }
+                .accessibilityIdentifier("confirm-account-logout")
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("退出会删除已验证会话和账户网页数据（包括官方页面登录状态）。")
             }
         }
         .accessibilityIdentifier("profile-library")

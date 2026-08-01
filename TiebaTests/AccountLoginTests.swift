@@ -895,6 +895,52 @@ struct AuthenticatedAccountDecoderTests {
             _ = try URLSessionAuthenticatedTiebaClient.decodeFollowedForums(from: data, page: 1)
         }
     }
+
+    @Test
+    func messageRequestsMatchTheReplyAndMentionContracts() throws {
+        let context = AuthenticatedAccountRequestContext(
+            userID: "42", bduss: "fixture-bduss", stoken: "fixture-stoken", tbs: "fixture-tbs"
+        )
+
+        let replyRequest = URLSessionAuthenticatedTiebaClient.makeMessagesRequest(context: context, kind: .replies, page: 2)
+        #expect(replyRequest.url == URL(string: "https://c.tieba.baidu.com/c/u/feed/replyme"))
+        #expect(replyRequest.value(forHTTPHeaderField: "client_user_token") == "42")
+        let replyFields = try formFields(from: replyRequest)
+        #expect(replyFields["BDUSS"] == "fixture-bduss")
+        #expect(replyFields["pn"] == "2")
+        #expect(replyFields["stoken"] == "fixture-stoken")
+        #expect(replyFields["user_id"] == "42")
+        #expect(replyFields["_client_version"] == "11.10.8.6")
+        #expect(replyFields["sign"]?.isEmpty == false)
+
+        let mentionRequest = URLSessionAuthenticatedTiebaClient.makeMessagesRequest(context: context, kind: .mentions, page: 3)
+        #expect(mentionRequest.url == URL(string: "https://c.tieba.baidu.com/c/u/feed/atme"))
+        let mentionFields = try formFields(from: mentionRequest)
+        #expect(mentionFields["pn"] == "3")
+        #expect(mentionFields["sign"]?.isEmpty == false)
+    }
+
+    @Test
+    func messageDecoderReadsReplyAndMentionLists() throws {
+        let replyData = Data(#"{"error_code":0,"data":{"has_more":"1","reply_list":[{"id":"reply-1","thread_id":"123","post_id":"456","fname":"测试吧","title":"测试主题","content":"回复内容","replyer":{"portrait":"http://example.invalid/reply.png","name_show":"回复者"},"time":"1700000000","is_floor":1,"quote_content":"被引用内容"}]}}"#.utf8)
+        let replyPage = try URLSessionAuthenticatedTiebaClient.decodeMessages(from: replyData, kind: .replies, page: 1, pageSize: 30)
+        #expect(replyPage.hasMore)
+        #expect(replyPage.messages.count == 1)
+        #expect(replyPage.messages[0].id == "reply-1")
+        #expect(replyPage.messages[0].senderName == "回复者")
+        #expect(replyPage.messages[0].content == "回复内容")
+        #expect(replyPage.messages[0].quotedContent == "被引用内容")
+        #expect(replyPage.messages[0].threadID == 123)
+        #expect(replyPage.messages[0].postID == 456)
+        #expect(replyPage.messages[0].senderAvatarURL == URL(string: "https://example.invalid/reply.png"))
+
+        let mentionData = Data(#"{"error_code":0,"data":{"has_more":0,"at_list":[{"id":"mention-1","thread_id":"789","post_id":"987","fname":"另一个吧","thread_content":{"title":"被提到的主题"},"content":"@测试用户 你好","at_user":{"name":"提及者"},"time":"1700000001"}]}}"#.utf8)
+        let mentionPage = try URLSessionAuthenticatedTiebaClient.decodeMessages(from: mentionData, kind: .mentions, page: 1, pageSize: 30)
+        #expect(!mentionPage.hasMore)
+        #expect(mentionPage.messages[0].senderName == "提及者")
+        #expect(mentionPage.messages[0].threadTitle == "被提到的主题")
+        #expect(mentionPage.messages[0].threadSummary?.id == 789)
+    }
 }
 
 @MainActor
@@ -998,6 +1044,40 @@ struct AuthenticatedAccountStateModelTests {
 }
 
 @MainActor
+@Suite(.serialized)
+struct AuthenticatedMessagesStateModelTests {
+    @Test
+    func replyAndMentionFeedsLoadIndependentlyAndPaginate() async {
+        let firstReply = makeAuthenticatedMessage(id: "reply-1", content: "第一页回复")
+        let secondReply = makeAuthenticatedMessage(id: "reply-2", content: "第二页回复")
+        let mention = makeAuthenticatedMessage(id: "mention-1", content: "提到我的内容")
+        let service = MessageFixtureService(pages: [
+            .replies: [
+                1: .init(page: 1, messages: [firstReply], hasMore: true),
+                2: .init(page: 2, messages: [secondReply], hasMore: false)
+            ],
+            .mentions: [
+                1: .init(page: 1, messages: [mention], hasMore: false)
+            ]
+        ])
+        let model = AuthenticatedMessagesModel(service: service, onExpired: {})
+
+        await model.loadIfNeeded(kind: .replies, generation: 1)
+        #expect(model.items(for: .replies).map(\.id) == ["reply-1"])
+        await model.loadMore(kind: .replies, generation: 1)
+        #expect(model.items(for: .replies).map(\.id) == ["reply-1", "reply-2"])
+
+        await model.loadIfNeeded(kind: .mentions, generation: 1)
+        #expect(model.items(for: .mentions).map(\.id) == ["mention-1"])
+        #expect(service.requests == [
+            .init(kind: .replies, page: 1),
+            .init(kind: .replies, page: 2),
+            .init(kind: .mentions, page: 1)
+        ])
+    }
+}
+
+@MainActor
 private final class DeferredAuthenticatedService: AuthenticatedTiebaServing {
     private var profileStartWaiters: [CheckedContinuation<Void, Never>] = []
     private var forumStartWaiters: [CheckedContinuation<Void, Never>] = []
@@ -1085,6 +1165,51 @@ private struct FavoriteMutationService: AuthenticatedTiebaServing {
 }
 
 private enum AuthenticatedFixtureError: Error { case offline }
+
+private func makeAuthenticatedMessage(id: String, content: String) -> AuthenticatedMessage {
+    .init(
+        id: id,
+        senderName: "测试用户",
+        senderAvatarURL: nil,
+        content: content,
+        quotedContent: nil,
+        forumID: 1,
+        forumName: "测试吧",
+        threadID: 123,
+        postID: 456,
+        threadTitle: "测试主题",
+        createdAt: .now,
+        isComment: false
+    )
+}
+
+@MainActor
+private final class MessageFixtureService: AuthenticatedTiebaServing {
+    struct Request: Equatable, Sendable {
+        let kind: AuthenticatedMessageKind
+        let page: Int
+    }
+
+    let pages: [AuthenticatedMessageKind: [Int: AuthenticatedMessagesPage]]
+    private(set) var requests: [Request] = []
+
+    init(pages: [AuthenticatedMessageKind: [Int: AuthenticatedMessagesPage]]) {
+        self.pages = pages
+    }
+
+    func fetchCurrentProfile() async throws -> AuthenticatedProfileSummary {
+        throw AuthenticatedTiebaClientError.invalidResponse
+    }
+
+    func fetchFollowedForums(page: Int, pageSize: Int) async throws -> FollowedForumsPage {
+        throw AuthenticatedTiebaClientError.invalidResponse
+    }
+
+    func fetchMessages(kind: AuthenticatedMessageKind, page: Int, pageSize: Int) async throws -> AuthenticatedMessagesPage {
+        requests.append(.init(kind: kind, page: page))
+        return pages[kind]?[page] ?? .init(page: page, messages: [], hasMore: false)
+    }
+}
 
 private func formFields(from request: URLRequest) throws -> [String: String] {
     let body = try #require(request.httpBody.flatMap { String(data: $0, encoding: .utf8) })

@@ -287,3 +287,225 @@ final class AuthenticatedFavoritesModel {
         return fallback
     }
 }
+
+@MainActor
+@Observable
+final class AuthenticatedMessagesModel {
+    private(set) var replies: [AuthenticatedMessage] = []
+    private(set) var mentions: [AuthenticatedMessage] = []
+    private(set) var repliesState: FeedLoadState = .idle
+    private(set) var mentionsState: FeedLoadState = .idle
+    private(set) var repliesIsLoadingMore = false
+    private(set) var mentionsIsLoadingMore = false
+    private(set) var repliesHasMore = false
+    private(set) var mentionsHasMore = false
+    private(set) var repliesAppendError: String?
+    private(set) var mentionsAppendError: String?
+
+    private let pageSize = 30
+    private var pages: [AuthenticatedMessageKind: Int] = [:]
+    private var loadedKinds: Set<AuthenticatedMessageKind> = []
+    private var requestGenerations: [AuthenticatedMessageKind: Int] = [:]
+    private var activeAccountGeneration: Int?
+    private let service: any AuthenticatedTiebaServing
+    private let onExpired: @MainActor () async -> Void
+    private let isAccountGenerationCurrent: @MainActor (Int) -> Bool
+
+    init(
+        service: any AuthenticatedTiebaServing,
+        onExpired: @escaping @MainActor () async -> Void,
+        isAccountGenerationCurrent: @escaping @MainActor (Int) -> Bool = { _ in true }
+    ) {
+        self.service = service
+        self.onExpired = onExpired
+        self.isAccountGenerationCurrent = isAccountGenerationCurrent
+    }
+
+    func items(for kind: AuthenticatedMessageKind) -> [AuthenticatedMessage] {
+        switch kind {
+        case .replies: replies
+        case .mentions: mentions
+        }
+    }
+
+    func state(for kind: AuthenticatedMessageKind) -> FeedLoadState {
+        switch kind {
+        case .replies: repliesState
+        case .mentions: mentionsState
+        }
+    }
+
+    func isLoadingMore(for kind: AuthenticatedMessageKind) -> Bool {
+        switch kind {
+        case .replies: repliesIsLoadingMore
+        case .mentions: mentionsIsLoadingMore
+        }
+    }
+
+    func hasMore(for kind: AuthenticatedMessageKind) -> Bool {
+        switch kind {
+        case .replies: repliesHasMore
+        case .mentions: mentionsHasMore
+        }
+    }
+
+    func appendError(for kind: AuthenticatedMessageKind) -> String? {
+        switch kind {
+        case .replies: repliesAppendError
+        case .mentions: mentionsAppendError
+        }
+    }
+
+    func loadIfNeeded(kind: AuthenticatedMessageKind, generation: Int) async {
+        guard !loadedKinds.contains(kind) else { return }
+        loadedKinds.insert(kind)
+        await reload(kind: kind, generation: generation)
+    }
+
+    func reload(kind: AuthenticatedMessageKind, generation: Int) async {
+        guard !isRefreshing(kind), !isLoadingMore(for: kind) else { return }
+        let request = beginRequest(for: kind, accountGeneration: generation)
+        setIsRefreshing(true, for: kind)
+        setAppendError(nil, for: kind)
+        setState(items(for: kind).isEmpty ? .loading : .loaded, for: kind)
+
+        defer {
+            if isCurrent(request, kind: kind, accountGeneration: generation) {
+                setIsRefreshing(false, for: kind)
+            }
+        }
+
+        do {
+            let result = try await service.fetchMessages(kind: kind, page: 1, pageSize: pageSize)
+            guard isCurrent(request, kind: kind, accountGeneration: generation) else { return }
+            setItems(result.messages, for: kind)
+            pages[kind] = result.page
+            setHasMore(result.hasMore, for: kind)
+            setState(result.messages.isEmpty ? .empty : .loaded, for: kind)
+        } catch AuthenticatedTiebaClientError.expired {
+            guard isCurrent(request, kind: kind, accountGeneration: generation) else { return }
+            clear()
+            await onExpired()
+        } catch {
+            guard isCurrent(request, kind: kind, accountGeneration: generation) else { return }
+            if items(for: kind).isEmpty {
+                setState(.failed(Self.message(for: error, fallback: "消息暂时无法加载，请稍后重试。")), for: kind)
+            }
+        }
+    }
+
+    func loadMore(kind: AuthenticatedMessageKind, generation: Int) async {
+        guard loadedKinds.contains(kind), hasMore(for: kind), !isRefreshing(kind), !isLoadingMore(for: kind) else { return }
+        let request = beginRequest(for: kind, accountGeneration: generation)
+        setIsLoadingMore(true, for: kind)
+        setAppendError(nil, for: kind)
+
+        defer {
+            if isCurrent(request, kind: kind, accountGeneration: generation) {
+                setIsLoadingMore(false, for: kind)
+            }
+        }
+
+        do {
+            let result = try await service.fetchMessages(kind: kind, page: (pages[kind] ?? 1) + 1, pageSize: pageSize)
+            guard isCurrent(request, kind: kind, accountGeneration: generation) else { return }
+            setItems(deduplicated(items(for: kind) + result.messages), for: kind)
+            pages[kind] = result.page
+            setHasMore(result.hasMore, for: kind)
+        } catch AuthenticatedTiebaClientError.expired {
+            guard isCurrent(request, kind: kind, accountGeneration: generation) else { return }
+            clear()
+            await onExpired()
+        } catch {
+            guard isCurrent(request, kind: kind, accountGeneration: generation) else { return }
+            setAppendError(Self.message(for: error, fallback: "加载更多消息失败，请重试。"), for: kind)
+        }
+    }
+
+    func clear() {
+        AuthenticatedMessageKind.allCases.forEach { requestGenerations[$0, default: 0] &+= 1 }
+        activeAccountGeneration = nil
+        replies = []
+        mentions = []
+        repliesState = .idle
+        mentionsState = .idle
+        repliesIsLoadingMore = false
+        mentionsIsLoadingMore = false
+        repliesHasMore = false
+        mentionsHasMore = false
+        repliesAppendError = nil
+        mentionsAppendError = nil
+        pages = [:]
+        loadedKinds = []
+        refreshingKinds = []
+    }
+
+    private func isRefreshing(_ kind: AuthenticatedMessageKind) -> Bool {
+        refreshingKinds.contains(kind)
+    }
+
+    // Refreshing has no separate public state because SwiftUI's refreshable
+    // indicator owns the visible progress. Keep the request guard separate so
+    // a reload cannot race a pagination request for the same category.
+    private var refreshingKinds: Set<AuthenticatedMessageKind> = []
+
+    private func beginRequest(for kind: AuthenticatedMessageKind, accountGeneration: Int) -> Int {
+        requestGenerations[kind, default: 0] &+= 1
+        activeAccountGeneration = accountGeneration
+        return requestGenerations[kind, default: 0]
+    }
+
+    private func isCurrent(_ request: Int, kind: AuthenticatedMessageKind, accountGeneration: Int) -> Bool {
+        request == requestGenerations[kind, default: 0]
+            && activeAccountGeneration == accountGeneration
+            && isAccountGenerationCurrent(accountGeneration)
+    }
+
+    private func setIsRefreshing(_ value: Bool, for kind: AuthenticatedMessageKind) {
+        if value { refreshingKinds.insert(kind) } else { refreshingKinds.remove(kind) }
+    }
+
+    private func setIsLoadingMore(_ value: Bool, for kind: AuthenticatedMessageKind) {
+        switch kind {
+        case .replies: repliesIsLoadingMore = value
+        case .mentions: mentionsIsLoadingMore = value
+        }
+    }
+
+    private func setItems(_ values: [AuthenticatedMessage], for kind: AuthenticatedMessageKind) {
+        switch kind {
+        case .replies: replies = values
+        case .mentions: mentions = values
+        }
+    }
+
+    private func setState(_ value: FeedLoadState, for kind: AuthenticatedMessageKind) {
+        switch kind {
+        case .replies: repliesState = value
+        case .mentions: mentionsState = value
+        }
+    }
+
+    private func setHasMore(_ value: Bool, for kind: AuthenticatedMessageKind) {
+        switch kind {
+        case .replies: repliesHasMore = value
+        case .mentions: mentionsHasMore = value
+        }
+    }
+
+    private func setAppendError(_ value: String?, for kind: AuthenticatedMessageKind) {
+        switch kind {
+        case .replies: repliesAppendError = value
+        case .mentions: mentionsAppendError = value
+        }
+    }
+
+    private func deduplicated(_ values: [AuthenticatedMessage]) -> [AuthenticatedMessage] {
+        var ids = Set<String>()
+        return values.filter { ids.insert($0.id).inserted }
+    }
+
+    private static func message(for error: Error, fallback: String) -> String {
+        (error as? LocalizedError)?.errorDescription ?? fallback
+    }
+}

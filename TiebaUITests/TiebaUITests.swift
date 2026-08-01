@@ -318,7 +318,7 @@ extension TiebaUITests {
     }
 
     @MainActor
-    func testAccountGateFixtureReportsUnavailableAndAuthenticatedLogoutWithoutProtectedContent() throws {
+    func testAccountGateFixtureReportsUnavailableAndAuthenticatedLogout() throws {
         let unavailableApp = launchFixtureApp(extraArguments: ["-ui-testing-account-unavailable"])
         unavailableApp.tabBars.buttons["关注"].tap()
         let unavailableLogin = unavailableApp.buttons["account-login"]
@@ -332,15 +332,53 @@ extension TiebaUITests {
         let login = authenticatedApp.buttons["account-login"]
         XCTAssertTrue(login.waitForExistence(timeout: 5))
         login.tap()
-        XCTAssertTrue(authenticatedApp.staticTexts["已验证，功能即将开放"].waitForExistence(timeout: 5))
-        XCTAssertFalse(authenticatedApp.tables.firstMatch.exists, "账户可行性阶段不得展示消息业务列表")
+        XCTAssertTrue(authenticatedApp.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "authenticated-messages"))
+            .firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(messageKindPicker(in: authenticatedApp).waitForExistence(timeout: 5))
+        XCTAssertTrue(authenticatedApp.staticTexts["回复了你的帖子"].waitForExistence(timeout: 5))
+        XCTAssertFalse(authenticatedApp.buttons["account-logout"].exists, "退出登录应放在我的页面")
+        authenticatedApp.tabBars.buttons["我的"].tap()
         let logout = authenticatedApp.buttons["account-logout"]
-        XCTAssertTrue(logout.exists)
+        XCTAssertTrue(logout.waitForExistence(timeout: 5))
         logout.tap()
         let confirm = authenticatedApp.buttons["confirm-account-logout"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
+        authenticatedApp.tabBars.buttons["消息"].tap()
         XCTAssertTrue(authenticatedApp.buttons["account-login"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testAuthenticatedMessagesSwitchBetweenRepliesAndMentions() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-restored-account"])
+        app.tabBars.buttons["消息"].tap()
+
+        XCTAssertTrue(app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "authenticated-messages"))
+            .firstMatch.waitForExistence(timeout: 10), "恢复账户后消息页未出现")
+
+        let replies = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "authenticated-message-row-fixture-replies-1"))
+            .firstMatch
+        XCTAssertTrue(replies.waitForExistence(timeout: 5), "消息页应显示回复我的列表")
+
+        let kinds = messageKindPicker(in: app)
+        XCTAssertTrue(kinds.waitForExistence(timeout: 5))
+        kinds.buttons["提到我的"].tap()
+
+        let mentions = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "authenticated-message-row-fixture-mentions-1"))
+            .firstMatch
+        XCTAssertTrue(mentions.waitForExistence(timeout: 5), "消息页应显示提到我的列表")
+        XCTAssertFalse(replies.exists, "切换消息类型后不应继续显示上一类消息")
+    }
+
+    @MainActor
+    private func messageKindPicker(in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "messages-kind"))
+            .firstMatch
     }
 
     @MainActor
@@ -358,7 +396,7 @@ extension TiebaUITests {
         favoriteEntry.tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", "profile-favorite-row-20260700")).firstMatch.exists)
 
-        app.tabBars.buttons["消息"].tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
         let logout = app.buttons["account-logout"]
         XCTAssertTrue(logout.waitForExistence(timeout: 5))
         logout.tap()

@@ -27,7 +27,7 @@ enum AccountGatedTab: CaseIterable {
         case .following:
             "登录后可查看已关注贴吧的新帖。"
         case .messages:
-            "登录后可查看回复、@、赞和系统通知。"
+            "登录后可查看回复我的和提到我的消息。"
         case .profile:
             "登录后可管理关注吧、粉丝、会贴或个人内容、收藏和浏览记录。"
         }

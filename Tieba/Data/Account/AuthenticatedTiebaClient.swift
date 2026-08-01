@@ -33,6 +33,14 @@ struct URLSessionAuthenticatedTiebaClient: AuthenticatedTiebaServing {
         return try Self.decodeFavoriteThreads(from: data, offset: offset, pageSize: pageSize)
     }
 
+    func fetchMessages(kind: AuthenticatedMessageKind, page: Int, pageSize: Int = 30) async throws -> AuthenticatedMessagesPage {
+        guard page > 0, pageSize > 0 else { throw AuthenticatedTiebaClientError.invalidResponse }
+        let context = try await requestContext()
+        let request = Self.makeMessagesRequest(context: context, kind: kind, page: page)
+        let data = try await send(request)
+        return try Self.decodeMessages(from: data, kind: kind, page: page, pageSize: pageSize)
+    }
+
     func addFavorite(threadID: Int64, postID: Int64) async throws {
         guard threadID > 0, postID > 0 else { throw AuthenticatedTiebaClientError.invalidResponse }
         let context = try await requestContext()
@@ -82,6 +90,21 @@ struct URLSessionAuthenticatedTiebaClient: AuthenticatedTiebaServing {
                 ("BDUSS", context.bduss),
                 ("rn", String(pageSize)),
                 ("offset", String(offset)),
+                ("_client_version", "11.10.8.6"),
+                ("stoken", context.stoken),
+                ("user_id", context.userID)
+            ],
+            userAgent: "Tieba-iOS/11.10.8.6",
+            clientUserToken: context.userID
+        )
+    }
+
+    static func makeMessagesRequest(context: AuthenticatedAccountRequestContext, kind: AuthenticatedMessageKind, page: Int) -> URLRequest {
+        makeSignedFormRequest(
+            path: kind.endpointPath,
+            parameters: [
+                ("BDUSS", context.bduss),
+                ("pn", String(page)),
                 ("_client_version", "11.10.8.6"),
                 ("stoken", context.stoken),
                 ("user_id", context.userID)
@@ -185,6 +208,115 @@ struct URLSessionAuthenticatedTiebaClient: AuthenticatedTiebaServing {
         return .init(offset: offset, threads: threads, hasMore: threads.count == pageSize)
     }
 
+    static func decodeMessages(from data: Data, kind: AuthenticatedMessageKind, page: Int, pageSize: Int) throws -> AuthenticatedMessagesPage {
+        let object = try responseObject(from: data)
+        try throwIfServerFailure(object)
+
+        let payload = dictionary(object["data"]) ?? object
+        let rawMessages: [Any]
+        if let values = array(payload[kind.listKey]) ?? array(payload[kind == .replies ? "replyList" : "atList"]) {
+            rawMessages = values
+        } else if let values = array(payload["message_list"]) ?? array(payload["messageList"]) {
+            rawMessages = values
+        } else {
+            throw AuthenticatedTiebaClientError.invalidResponse
+        }
+
+        let messages = rawMessages.enumerated().compactMap { index, raw in
+            decodeMessage(raw, kind: kind, page: page, index: index)
+        }
+        let pageInfo = dictionary(payload["page"])
+        let hasMore = bool(payload["has_more"])
+            ?? bool(payload["hasMore"])
+            ?? bool(payload["has_next"])
+            ?? bool(payload["has_next_page"])
+            ?? bool(pageInfo?["has_more"])
+            ?? bool(pageInfo?["hasMore"])
+            ?? (messages.count == pageSize)
+
+        return .init(page: page, messages: messages, hasMore: hasMore)
+    }
+
+    private static func decodeMessage(_ raw: Any, kind: AuthenticatedMessageKind, page: Int, index: Int) -> AuthenticatedMessage? {
+        guard let info = dictionary(raw) else { return nil }
+
+        let threadInfo = dictionary(info["thread_info"]) ?? dictionary(info["threadInfo"])
+        let threadContent = dictionary(info["thread_content"]) ?? dictionary(info["threadContent"])
+        let sender = dictionary(info["replyer"])
+            ?? dictionary(info["at_user"])
+            ?? dictionary(info["atUser"])
+            ?? dictionary(info["user"])
+            ?? dictionary(info["author"])
+            ?? dictionary(info["user_info"])
+        let senderName = string(sender?["show_nickname"])
+            ?? string(sender?["name_show"])
+            ?? string(sender?["name"])
+            ?? string(info["user_name"])
+            ?? "贴吧用户"
+        let content = text(info["content"])
+            ?? text(info["reply_content"])
+            ?? text(info["at_content"])
+            ?? ""
+        let quotedContent = text(info["quote_content"])
+            ?? text(info["quoted_content"])
+        let threadID = int64(info["thread_id"])
+            ?? int64(info["tid"])
+            ?? int64(threadInfo?["id"])
+            ?? int64(threadInfo?["thread_id"])
+        let postID = int64(info["post_id"])
+            ?? int64(info["pid"])
+            ?? int64(info["quote_pid"])
+        let forumID = int64(info["forum_id"])
+            ?? int64(info["fid"])
+            ?? int64(threadInfo?["fid"])
+            ?? int64(threadInfo?["forum_id"])
+        let forumName = string(info["fname"])
+            ?? string(info["forum_name"])
+            ?? string(threadInfo?["fname"])
+            ?? string(threadInfo?["forum_name"])
+            ?? string(threadInfo?["name"])
+            ?? ""
+        let threadTitle = string(info["title"])
+            ?? string(threadContent?["title"])
+            ?? string(threadInfo?["title"])
+            ?? ""
+        let createdAt = date(info["time"])
+            ?? date(info["op_time"])
+            ?? date(info["create_time"])
+            ?? date(info["created_at"])
+            ?? .now
+        let explicitID = string(info["id"])
+            ?? string(info["message_id"])
+            ?? string(info["msg_id"])
+        let identity = [
+            explicitID,
+            threadID.map(String.init),
+            postID.map(String.init),
+            string(info["time"]),
+            senderName,
+            content
+        ].compactMap { value -> String? in
+            guard let value, !value.isEmpty else { return nil }
+            return value
+        }
+        guard !identity.isEmpty else { return nil }
+
+        return .init(
+            id: explicitID ?? "\(kind.rawValue)-\(page)-\(index)-\(identity.joined(separator: "-"))",
+            senderName: senderName,
+            senderAvatarURL: secureURL(string(sender?["portrait"]) ?? string(sender?["user_portrait"]) ?? string(sender?["avatar"])),
+            content: content,
+            quotedContent: quotedContent,
+            forumID: forumID,
+            forumName: forumName,
+            threadID: threadID,
+            postID: postID,
+            threadTitle: threadTitle,
+            createdAt: createdAt,
+            isComment: bool(info["is_floor"]) ?? bool(info["isFloor"]) ?? false
+        )
+    }
+
     private func requestContext() async throws -> AuthenticatedAccountRequestContext {
         do { return try await sessionAccessor.authenticatedRequestContext() }
         catch AccountSessionStoreError.locked { throw AuthenticatedTiebaClientError.locked }
@@ -218,7 +350,7 @@ struct URLSessionAuthenticatedTiebaClient: AuthenticatedTiebaServing {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw AuthenticatedTiebaClientError.invalidResponse }; return object
     }
     private static func throwIfServerFailure(_ object: [String: Any]) throws {
-        if let code = int(object["error_code"]) ?? int(object["errorno"]) {
+        if let code = int(object["error_code"]) ?? int(object["errorno"]) ?? int(object["no"]) {
             try throwIfServerFailure(code: code, message: string(object["error_msg"]) ?? string(object["errmsg"]) ?? "")
         }
         if let error = dictionary(object["error"]), let code = int(error["errno"]) ?? int(error["error_code"]) {
@@ -237,6 +369,21 @@ struct URLSessionAuthenticatedTiebaClient: AuthenticatedTiebaServing {
     private static func dictionary(_ value: Any?) -> [String: Any]? { value as? [String: Any] }
     private static func array(_ value: Any?) -> [Any]? { value as? [Any] }
     private static func string(_ value: Any?) -> String? { if let value = value as? String, !value.isEmpty { return value }; if let value = value as? NSNumber { return value.stringValue }; return nil }
+    private static func text(_ value: Any?) -> String? {
+        if let value = string(value) { return value }
+        if let values = value as? [Any] {
+            let result = values.compactMap { item -> String? in
+                if let text = string(item) { return text }
+                guard let item = dictionary(item) else { return nil }
+                return string(item["text"]) ?? string(item["content"])
+            }.joined()
+            return result.isEmpty ? nil : result
+        }
+        if let value = dictionary(value) {
+            return text(value["text"]) ?? text(value["content"])
+        }
+        return nil
+    }
     private static func int(_ value: Any?) -> Int? { if let value = value as? NSNumber { return value.intValue }; if let value = value as? String { return Int(value) }; return nil }
     private static func int64(_ value: Any?) -> Int64? { if let value = value as? NSNumber { return value.int64Value }; if let value = value as? String { return Int64(value) }; return nil }
     private static func bool(_ value: Any?) -> Bool? { if let value = value as? NSNumber { return value.boolValue }; if let value = value as? String { return value == "1" || value.lowercased() == "true" }; return nil }
