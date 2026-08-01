@@ -5,17 +5,27 @@ struct HotFeedView: View {
     @State private var model: HotFeedModel
     @State private var recommendedPostFeed: RecommendedPostFeedModel
     @State private var source: HomeSource = .recommendation
+    @State private var recommendationHasUserScrolled = false
     private let library: LocalProfileLibraryModel
     private let detailService: any TiebaReadOnlyServing
+    private let loginModel: AccountLoginModel?
+    private let favoritesModel: AuthenticatedFavoritesModel?
+    private let accountGeneration: Int?
 
     init(
         model: HotFeedModel,
         recommendedPostFeed: RecommendedPostFeedModel,
         library: LocalProfileLibraryModel,
-        detailService: any TiebaReadOnlyServing
+        detailService: any TiebaReadOnlyServing,
+        loginModel: AccountLoginModel? = nil,
+        favoritesModel: AuthenticatedFavoritesModel? = nil,
+        accountGeneration: Int? = nil
     ) {
         self.library = library
         self.detailService = detailService
+        self.loginModel = loginModel
+        self.favoritesModel = favoritesModel
+        self.accountGeneration = accountGeneration
         _model = State(initialValue: model)
         _recommendedPostFeed = State(initialValue: recommendedPostFeed)
     }
@@ -23,6 +33,9 @@ struct HotFeedView: View {
     init(library: LocalProfileLibraryModel, detailService: any TiebaReadOnlyServing) {
         self.library = library
         self.detailService = detailService
+        self.loginModel = nil
+        self.favoritesModel = nil
+        self.accountGeneration = nil
         _model = State(initialValue: HotFeedModel())
         _recommendedPostFeed = State(initialValue: RecommendedPostFeedModel())
     }
@@ -43,14 +56,29 @@ struct HotFeedView: View {
                 if source == .hot {
                     content
                         .refreshable { await model.refresh() }
-                        .task { await model.loadIfNeeded() }
                 } else {
                     recommendedContent
                         .refreshable { await recommendedPostFeed.refresh() }
-                        .task { await recommendedPostFeed.loadIfNeeded() }
                 }
             }
             .navigationTitle("首页")
+            .onChange(of: source) { _, newSource in
+                if newSource == .recommendation {
+                    recommendationHasUserScrolled = false
+                }
+            }
+            // Keep the initial-load task outside the state-dependent content
+            // branches. Changing from loading to loaded/failed replaces the
+            // branch view; attaching the task there would cancel an in-flight
+            // first-load retry exactly when the error state is rendered.
+            .task(id: source) {
+                switch source {
+                case .hot:
+                    await model.loadIfNeeded()
+                case .recommendation:
+                    await recommendedPostFeed.loadIfNeeded()
+                }
+            }
             .toolbar {
                 if source == .hot {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -137,7 +165,8 @@ struct HotFeedView: View {
                         NavigationLink(value: thread) { ThreadRow(thread: thread) }
                             .accessibilityIdentifier("recommended-thread-row-\(thread.id)")
                             .onAppear {
-                                guard thread.id == recommendedLoadMoreTriggerID else { return }
+                                guard recommendationHasUserScrolled,
+                                      thread.id == recommendedLoadMoreTriggerID else { return }
                                 Task { await recommendedPostFeed.loadMore() }
                             }
                     }
@@ -157,7 +186,25 @@ struct HotFeedView: View {
                 }
             }
             .listStyle(.plain)
-            .navigationDestination(for: ThreadSummary.self) { NativeThreadDetailView(thread: $0, library: library, service: detailService) }
+            // SwiftUI may eagerly call `onAppear` for rows outside the viewport.
+            // Do not turn that prefetch into an unsolicited page request; the
+            // first automatic append is enabled only after a real list drag.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 10).onEnded { value in
+                    guard abs(value.translation.height) >= 10 else { return }
+                    recommendationHasUserScrolled = true
+                }
+            )
+            .navigationDestination(for: ThreadSummary.self) {
+                NativeThreadDetailView(
+                    thread: $0,
+                    library: library,
+                    service: detailService,
+                    loginModel: loginModel,
+                    favoritesModel: favoritesModel,
+                    accountGeneration: accountGeneration
+                )
+            }
         }
     }
 
@@ -198,7 +245,14 @@ struct HotFeedView: View {
         }
         .listStyle(.plain)
         .navigationDestination(for: ThreadSummary.self) { thread in
-            NativeThreadDetailView(thread: thread, library: library, service: detailService)
+            NativeThreadDetailView(
+                thread: thread,
+                library: library,
+                service: detailService,
+                loginModel: loginModel,
+                favoritesModel: favoritesModel,
+                accountGeneration: accountGeneration
+            )
         }
     }
 

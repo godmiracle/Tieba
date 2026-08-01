@@ -103,16 +103,27 @@ nonisolated struct PersonalizedPostsProbeEnvelope {
 
     init(protobufData: Data) throws {
         let outer = try ProtoField.readAll(from: protobufData)
-        // In proto3 an accepted Error envelope commonly omits its default
-        // `errorno = 0`; absence of the *field* inside a present envelope is
-        // therefore success, while absence of the envelope is malformed.
-        guard let errorPayload = outer.firstBytes(for: 1) else {
+        // `error` itself is optional in proto3. A success may contain only
+        // `data`; when an error field is present it still must be a message.
+        let errorField = outer.first { $0.number == 1 }
+        if let errorField {
+            guard let errorPayload = errorField.bytes else {
+                throw ProbeDecodeError.malformed
+            }
+            let errorFields = try ProtoField.readAll(from: errorPayload)
+            errorCode = errorFields.firstVarint(for: 1).map(Int.init) ?? 0
+        } else {
+            errorCode = 0
+        }
+        let dataField = outer.first { $0.number == 2 }
+        if let dataField {
+            guard dataField.bytes != nil else { throw ProbeDecodeError.malformed }
+        }
+        guard errorField != nil || dataField != nil else {
             throw ProbeDecodeError.malformed
         }
-        let errorFields = try ProtoField.readAll(from: errorPayload)
-        errorCode = errorFields.firstVarint(for: 1).map(Int.init) ?? 0
 
-        let responseData = try outer.firstBytes(for: 2).map(ProtoField.readAll(from:)) ?? []
+        let responseData = try dataField?.bytes.map(ProtoField.readAll(from:)) ?? []
         recoverableThreadCount = try responseData.bytes(for: 2).reduce(into: 0) { count, rawThread in
             let thread = try ProtoField.readAll(from: rawThread)
             let id = thread.firstVarint(for: 1) ?? 0

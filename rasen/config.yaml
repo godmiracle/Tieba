@@ -19,3 +19,5 @@ schema: spec-driven
 #     tasks:
 #       - Break tasks into chunks of max 2 hours
 projectId: edfaa8e5-cc2e-4c3b-bcff-a426e37e73c5
+tools:
+  - codex

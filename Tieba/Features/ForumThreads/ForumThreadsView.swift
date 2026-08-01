@@ -7,11 +7,25 @@ struct ForumThreadsView: View {
     @State private var model: ForumThreadsModel
     private let library: LocalProfileLibraryModel
     private let detailService: any TiebaReadOnlyServing
+    private let loginModel: AccountLoginModel?
+    private let favoritesModel: AuthenticatedFavoritesModel?
+    private let accountGeneration: Int?
 
-    init(forum: TiebaRecommendedForum, model: ForumThreadsModel, library: LocalProfileLibraryModel, detailService: any TiebaReadOnlyServing) {
+    init(
+        forum: TiebaRecommendedForum,
+        model: ForumThreadsModel,
+        library: LocalProfileLibraryModel,
+        detailService: any TiebaReadOnlyServing,
+        loginModel: AccountLoginModel? = nil,
+        favoritesModel: AuthenticatedFavoritesModel? = nil,
+        accountGeneration: Int? = nil
+    ) {
         self.forum = forum
         self.library = library
         self.detailService = detailService
+        self.loginModel = loginModel
+        self.favoritesModel = favoritesModel
+        self.accountGeneration = accountGeneration
         _model = State(initialValue: model)
     }
 
@@ -49,7 +63,14 @@ struct ForumThreadsView: View {
         default:
             List(model.threads) { thread in
                 NavigationLink {
-                    NativeThreadDetailView(thread: thread, library: library, service: detailService)
+                    NativeThreadDetailView(
+                        thread: thread,
+                        library: library,
+                        service: detailService,
+                        loginModel: loginModel,
+                        favoritesModel: favoritesModel,
+                        accountGeneration: accountGeneration
+                    )
                 } label: {
                     ForumThreadRow(thread: thread)
                 }
@@ -88,6 +109,7 @@ final class ForumThreadsModel {
                 ThreadSummary(
                     id: thread.id,
                     forumName: thread.forumName.isEmpty ? forumName : thread.forumName,
+                    forumID: thread.forumID,
                     title: thread.title,
                     summary: thread.summary,
                     authorName: thread.authorName,

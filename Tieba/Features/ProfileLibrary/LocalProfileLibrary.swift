@@ -39,23 +39,14 @@ struct LocalBrowsingRecord: Codable, Identifiable, Hashable, Sendable {
     var id: Int64 { snapshot.id }
 }
 
-struct LocalFavoriteRecord: Codable, Identifiable, Hashable, Sendable {
-    let snapshot: LocalThreadSnapshot
-    let favoritedAt: Date
-    var id: Int64 { snapshot.id }
-}
-
 protocol LocalProfileLibraryStoring: AnyObject {
     func loadBrowsingRecords() -> [LocalBrowsingRecord]
-    func loadFavoriteRecords() -> [LocalFavoriteRecord]
     func saveBrowsingRecords(_ records: [LocalBrowsingRecord])
-    func saveFavoriteRecords(_ records: [LocalFavoriteRecord])
 }
 
 final class UserDefaultsLocalProfileLibraryStore: LocalProfileLibraryStoring {
     enum Key {
         static let browsing = "tieba.local-profile-library.v1.browsing"
-        static let favorites = "tieba.local-profile-library.v1.favorites"
     }
 
     private let defaults: UserDefaults
@@ -70,16 +61,8 @@ final class UserDefaultsLocalProfileLibraryStore: LocalProfileLibraryStoring {
         decode([LocalBrowsingRecord].self, forKey: Key.browsing) ?? []
     }
 
-    func loadFavoriteRecords() -> [LocalFavoriteRecord] {
-        decode([LocalFavoriteRecord].self, forKey: Key.favorites) ?? []
-    }
-
     func saveBrowsingRecords(_ records: [LocalBrowsingRecord]) {
         save(records, forKey: Key.browsing)
-    }
-
-    func saveFavoriteRecords(_ records: [LocalFavoriteRecord]) {
-        save(records, forKey: Key.favorites)
     }
 
     private func decode<Value: Decodable>(_ type: Value.Type, forKey key: String) -> Value? {
@@ -95,24 +78,19 @@ final class UserDefaultsLocalProfileLibraryStore: LocalProfileLibraryStoring {
 
 final class InMemoryLocalProfileLibraryStore: LocalProfileLibraryStoring {
     private var browsing: [LocalBrowsingRecord]
-    private var favorites: [LocalFavoriteRecord]
 
-    init(browsing: [LocalBrowsingRecord] = [], favorites: [LocalFavoriteRecord] = []) {
+    init(browsing: [LocalBrowsingRecord] = []) {
         self.browsing = browsing
-        self.favorites = favorites
     }
 
     func loadBrowsingRecords() -> [LocalBrowsingRecord] { browsing }
-    func loadFavoriteRecords() -> [LocalFavoriteRecord] { favorites }
     func saveBrowsingRecords(_ records: [LocalBrowsingRecord]) { browsing = records }
-    func saveFavoriteRecords(_ records: [LocalFavoriteRecord]) { favorites = records }
 }
 
 @MainActor
 @Observable
 final class LocalProfileLibraryModel {
     private(set) var browsingRecords: [LocalBrowsingRecord]
-    private(set) var favoriteRecords: [LocalFavoriteRecord]
 
     private let store: any LocalProfileLibraryStoring
     private let now: () -> Date
@@ -127,11 +105,8 @@ final class LocalProfileLibraryModel {
         self.historyLimit = historyLimit
         self.now = now
         let loadedBrowsing = store.loadBrowsingRecords()
-        let loadedFavorites = store.loadFavoriteRecords()
         browsingRecords = Self.normalizedBrowsing(loadedBrowsing, limit: historyLimit)
-        favoriteRecords = Self.normalizedFavorites(loadedFavorites)
         if browsingRecords != loadedBrowsing { store.saveBrowsingRecords(browsingRecords) }
-        if favoriteRecords != loadedFavorites { store.saveFavoriteRecords(favoriteRecords) }
     }
 
     func recordVisit(_ thread: ThreadSummary) {
@@ -145,31 +120,9 @@ final class LocalProfileLibraryModel {
         store.saveBrowsingRecords(browsingRecords)
     }
 
-    func isFavorite(_ thread: ThreadSummary) -> Bool {
-        favoriteRecords.contains { $0.id == thread.id }
-    }
-
-    func toggleFavorite(_ thread: ThreadSummary) {
-        if isFavorite(thread) {
-            favoriteRecords.removeAll { $0.id == thread.id }
-        } else {
-            favoriteRecords.removeAll { $0.id == thread.id }
-            favoriteRecords.append(.init(snapshot: .init(thread: thread), favoritedAt: now()))
-            favoriteRecords.sort { $0.favoritedAt > $1.favoritedAt }
-        }
-        store.saveFavoriteRecords(favoriteRecords)
-    }
-
     func clearBrowsingRecords() {
         browsingRecords = []
         store.saveBrowsingRecords([])
-    }
-
-    func clearAllLocalData() {
-        browsingRecords = []
-        favoriteRecords = []
-        store.saveBrowsingRecords([])
-        store.saveFavoriteRecords([])
     }
 
     private static func normalizedBrowsing(_ records: [LocalBrowsingRecord], limit: Int) -> [LocalBrowsingRecord] {
@@ -185,16 +138,4 @@ final class LocalProfileLibraryModel {
         }.prefix(limit).map { $0 }
     }
 
-    private static func normalizedFavorites(_ records: [LocalFavoriteRecord]) -> [LocalFavoriteRecord] {
-        let latestByID = records.reduce(into: [Int64: LocalFavoriteRecord]()) { result, record in
-            guard let existing = result[record.id] else {
-                result[record.id] = record
-                return
-            }
-            if record.favoritedAt >= existing.favoritedAt { result[record.id] = record }
-        }
-        return latestByID.values.sorted {
-            $0.favoritedAt == $1.favoritedAt ? $0.id > $1.id : $0.favoritedAt > $1.favoritedAt
-        }
-    }
 }

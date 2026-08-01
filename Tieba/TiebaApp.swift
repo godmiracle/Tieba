@@ -12,7 +12,8 @@ struct TiebaApp: App {
     var body: some Scene {
         WindowGroup {
 #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-ui-testing-fixtures") {
+            let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("-ui-testing-fixtures") {
                 UITestingFixture.makeAppRootView()
             } else {
                 AppRootView()

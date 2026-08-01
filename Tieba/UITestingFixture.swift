@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 enum UITestingFixture {
     static func makeAppRootView() -> AppRootView {
+        let accountMode = fixtureAccountMode()
         let sample = ThreadSummary(
             id: 20_260_700, forumName: "本机测试吧", title: "UI 测试本机资料帖",
             summary: "固定本机资料样本。", authorName: "本机用户", avatarURL: nil,
@@ -14,34 +15,80 @@ enum UITestingFixture {
         let detailService = FixtureDetailService()
         if !ProcessInfo.processInfo.arguments.contains("-ui-testing-empty-profile") {
             library.recordVisit(sample)
-            library.toggleFavorite(sample)
         }
+        let accountLogin = fixtureAccountLoginModel(mode: accountMode)
+        let accountService = accountMode.isAuthenticated
+            ? FixtureAuthenticatedAccountService(
+                mode: accountMode,
+                initialFavorite: ProcessInfo.processInfo.arguments.contains("-ui-testing-empty-profile") ? nil : .init(thread: sample, postID: sample.id, savedAt: .now)
+            )
+            : nil
         return AppRootView(
             hotFeedModel: HotFeedModel(service: HotFeedService()),
-            recommendedPostFeed: RecommendedPostFeedModel(service: RecommendedService()),
+            recommendedPostFeed: RecommendedPostFeedModel(
+                service: RecommendedService(
+                    failsFirstInitialRequest: ProcessInfo.processInfo.arguments.contains("-ui-testing-recommendation-transient-failure")
+                )
+            ),
             library: library,
             detailService: detailService,
-            accountLogin: fixtureAccountLoginModel()
+            accountLogin: accountLogin,
+            accountService: accountService
         )
     }
 
-    private static func fixtureAccountLoginModel() -> AccountLoginModel {
-        let mode = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("-ui-testing-account-") })
-        let result: AccountLoginPresentationResult = switch mode {
+    private enum FixtureAccountMode: Sendable, Equatable {
+        case signedOut
+        case restored
+        case empty
+        case failure
+        case expired
+
+        var isAuthenticated: Bool {
+            switch self {
+            case .restored, .empty, .failure, .expired: true
+            case .signedOut: false
+            }
+        }
+    }
+
+    private static func fixtureAccountMode() -> FixtureAccountMode {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-ui-testing-restored-account") { return .restored }
+        if arguments.contains("-ui-testing-account-empty") { return .empty }
+        if arguments.contains("-ui-testing-account-failure") { return .failure }
+        if arguments.contains("-ui-testing-account-expired") { return .expired }
+        return .signedOut
+    }
+
+    private static func fixtureAccountLoginModel(mode: FixtureAccountMode) -> AccountLoginModel {
+        let presentationMode = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("-ui-testing-account-") })
+        let result: AccountLoginPresentationResult = switch presentationMode {
         case "-ui-testing-account-needs-verification": .needsUserVerification
         case "-ui-testing-account-cancelled": .cancelled
         default: .candidateSession(.init(materials: ["fixture": "value"]))
         }
-        let configuration = mode == "-ui-testing-account-unavailable" ? nil : VerifiedAccountLoginConfiguration(
+        let configuration = presentationMode == "-ui-testing-account-unavailable" ? nil : VerifiedAccountLoginConfiguration(
             officialStartURL: URL(string: "https://login.fixture.invalid")!,
             allowedHTTPSHosts: ["login.fixture.invalid"],
             allowedCookieNames: ["fixture"]
         )!
+        let store = InMemoryAccountSessionStore()
+        if mode.isAuthenticated {
+            store.session = .init(materials: [
+                AccountSessionMaterial.bduss: "fixture-bduss",
+                AccountSessionMaterial.stoken: "fixture-stoken",
+                AccountSessionMaterial.userID: "42",
+                AccountSessionMaterial.displayName: "已恢复测试用户",
+                AccountSessionMaterial.portrait: "https://example.invalid/avatar.png",
+                AccountSessionMaterial.tbs: "fixture-tbs"
+            ])
+        }
         return AccountLoginModel(
             configuration: configuration,
             presenter: FixtureAccountPresenter(result: result),
             validator: FixtureAccountValidator(),
-            store: InMemoryAccountSessionStore()
+            store: store
         )
     }
 
@@ -59,7 +106,104 @@ enum UITestingFixture {
         func validate(restored: AccountSession) async -> AccountSessionValidationResult { .valid(restored) }
     }
 
+    private actor FixtureAuthenticatedAccountServiceState {
+        private var followedForumsAttempts = 0
+        private var favorites: [AuthenticatedFavoriteThread]
+
+        init(initialFavorite: AuthenticatedFavoriteThread?) {
+            favorites = initialFavorite.map { [$0] } ?? []
+        }
+
+        func nextFollowedForumsAttempt() -> Int {
+            followedForumsAttempts += 1
+            return followedForumsAttempts
+        }
+
+        func favoritePage(offset: Int, pageSize: Int) -> AuthenticatedFavoriteThreadsPage {
+            let page = Array(favorites.dropFirst(offset).prefix(pageSize))
+            return .init(offset: offset, threads: page, hasMore: offset + page.count < favorites.count)
+        }
+
+        func addFavorite(_ favorite: AuthenticatedFavoriteThread) {
+            favorites.removeAll { $0.id == favorite.id }
+            favorites.insert(favorite, at: 0)
+        }
+
+        func removeFavorite(threadID: Int64) {
+            favorites.removeAll { $0.id == threadID }
+        }
+    }
+
+    private struct FixtureAuthenticatedAccountService: AuthenticatedTiebaServing {
+        private let mode: FixtureAccountMode
+        private let state: FixtureAuthenticatedAccountServiceState
+
+        init(mode: FixtureAccountMode, initialFavorite: AuthenticatedFavoriteThread?) {
+            self.mode = mode
+            self.state = FixtureAuthenticatedAccountServiceState(initialFavorite: initialFavorite)
+        }
+
+        func fetchCurrentProfile() async throws -> AuthenticatedProfileSummary {
+            if mode == .expired { throw AuthenticatedTiebaClientError.expired }
+            return .init(userID: "42", displayName: "已恢复测试用户", portraitURL: nil, forumCount: 3, followCount: 2, fanCount: 1)
+        }
+
+        func fetchFollowedForums(page: Int, pageSize: Int) async throws -> FollowedForumsPage {
+            switch mode {
+            case .empty:
+                return .init(page: page, forums: [], hasMore: false)
+            case .failure:
+                if await state.nextFollowedForumsAttempt() == 1 {
+                    throw AuthenticatedTiebaClientError.network
+                }
+            case .expired:
+                throw AuthenticatedTiebaClientError.expired
+            case .restored, .signedOut:
+                break
+            }
+            return .init(page: page, forums: page == 1 ? [.init(id: 42, name: "已关注测试吧", avatarURL: nil, slogan: "已恢复关注吧", levelName: nil)] : [], hasMore: false)
+        }
+
+        func fetchFavoriteThreads(offset: Int, pageSize: Int) async throws -> AuthenticatedFavoriteThreadsPage {
+            if mode == .expired { throw AuthenticatedTiebaClientError.expired }
+            return await state.favoritePage(offset: offset, pageSize: pageSize)
+        }
+
+        func addFavorite(threadID: Int64, postID: Int64) async throws {
+            if mode == .expired { throw AuthenticatedTiebaClientError.expired }
+            let thread = ThreadSummary(
+                id: threadID,
+                forumName: "本机测试吧",
+                title: "UI 测试帖子 \(threadID)",
+                summary: "固定收藏样本。",
+                authorName: "本机用户",
+                avatarURL: nil,
+                replyCount: 1,
+                agreeCount: 1,
+                createdAt: .now
+            )
+            await state.addFavorite(.init(thread: thread, postID: postID, savedAt: .now))
+        }
+
+        func removeFavorite(threadID: Int64, forumID: Int64?) async throws {
+            if mode == .expired { throw AuthenticatedTiebaClientError.expired }
+            await state.removeFavorite(threadID: threadID)
+        }
+    }
+
+    private actor RecommendedServiceState {
+        private var didFailFirstInitialRequest = false
+
+        func consumeFirstInitialFailure() -> Bool {
+            guard !didFailFirstInitialRequest else { return false }
+            didFailFirstInitialRequest = true
+            return true
+        }
+    }
+
     private struct RecommendedService: TiebaReadOnlyServing {
+        private let failsFirstInitialRequest: Bool
+        private let state = RecommendedServiceState()
         private let firstPageThreads = (0..<11).map { offset in
             ThreadSummary(
                 id: 20_260_729 + Int64(offset),
@@ -75,6 +219,11 @@ enum UITestingFixture {
         }
         private let secondThread = ThreadSummary(id: 20_260_740, forumName: "推荐测试吧", title: "UI 测试推荐帖第二页", summary: "分页固定推荐样本。", authorName: "推荐用户", avatarURL: nil, replyCount: 4, agreeCount: 5, createdAt: .now)
         private let emptyPage = TiebaPageInfo(pageSize: 0, currentPage: 1, totalCount: 0, totalPage: 1, hasMore: false, hasPrevious: false)
+
+        init(failsFirstInitialRequest: Bool = false) {
+            self.failsFirstInitialRequest = failsFirstInitialRequest
+        }
+
         func fetchForumInfo(_ request: TiebaForumInfoRequest) async throws -> TiebaForumInfo { throw TiebaReadOnlyClientError.emptyContent }
         func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage { throw TiebaReadOnlyClientError.emptyContent }
         func fetchPosts(_ request: TiebaPostPageRequest) async throws -> TiebaPostPage { throw TiebaReadOnlyClientError.emptyContent }
@@ -82,10 +231,18 @@ enum UITestingFixture {
         func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage { throw TiebaReadOnlyClientError.emptyContent }
         func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] { [] }
         func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage {
+            if request.page == 1,
+               failsFirstInitialRequest,
+               await state.consumeFirstInitialFailure() {
+                throw TiebaReadOnlyClientError.httpStatus(503)
+            }
             switch request.page {
-            case 1: .init(page: 1, threads: firstPageThreads, hasMore: true)
-            case 2: .init(page: 2, threads: [firstPageThreads[0], secondThread], hasMore: false)
-            default: .init(page: request.page, threads: [], hasMore: false)
+            case 1:
+                return TiebaPersonalizedPostPage(page: 1, threads: firstPageThreads, hasMore: true)
+            case 2:
+                return TiebaPersonalizedPostPage(page: 2, threads: [firstPageThreads[0], secondThread], hasMore: false)
+            default:
+                return TiebaPersonalizedPostPage(page: request.page, threads: [], hasMore: false)
             }
         }
     }

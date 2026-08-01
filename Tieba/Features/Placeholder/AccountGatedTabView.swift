@@ -105,7 +105,7 @@ struct AccountGatedTabView: View {
                 .accessibilityIdentifier("confirm-account-logout")
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("退出会删除已验证会话和本次官方页面的临时数据。")
+                Text("退出会删除已验证会话和账户网页数据（包括官方页面登录状态）。")
             }
 
         }

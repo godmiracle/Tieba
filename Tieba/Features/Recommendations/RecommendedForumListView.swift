@@ -5,10 +5,23 @@ struct RecommendedForumListView: View {
     @State private var model: RecommendedForumListModel
     private let library: LocalProfileLibraryModel
     private let detailService: any TiebaReadOnlyServing
+    private let loginModel: AccountLoginModel?
+    private let favoritesModel: AuthenticatedFavoritesModel?
+    private let accountGeneration: Int?
 
-    init(model: RecommendedForumListModel, library: LocalProfileLibraryModel, detailService: any TiebaReadOnlyServing) {
+    init(
+        model: RecommendedForumListModel,
+        library: LocalProfileLibraryModel,
+        detailService: any TiebaReadOnlyServing,
+        loginModel: AccountLoginModel? = nil,
+        favoritesModel: AuthenticatedFavoritesModel? = nil,
+        accountGeneration: Int? = nil
+    ) {
         self.library = library
         self.detailService = detailService
+        self.loginModel = loginModel
+        self.favoritesModel = favoritesModel
+        self.accountGeneration = accountGeneration
         _model = State(initialValue: model)
     }
 
@@ -46,7 +59,15 @@ struct RecommendedForumListView: View {
                 Section {
                     ForEach(model.forums) { forum in
                         NavigationLink {
-                            ForumThreadsView(forum: forum, model: model.makeForumThreadsModel(for: forum), library: library, detailService: detailService)
+                            ForumThreadsView(
+                                forum: forum,
+                                model: model.makeForumThreadsModel(for: forum),
+                                library: library,
+                                detailService: detailService,
+                                loginModel: loginModel,
+                                favoritesModel: favoritesModel,
+                                accountGeneration: accountGeneration
+                            )
                         } label: {
                             RecommendedForumRow(forum: forum)
                         }

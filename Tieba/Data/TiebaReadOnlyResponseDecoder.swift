@@ -1202,11 +1202,28 @@ private struct PersonalizedPostsResponseEnvelope {
 
     init(protobufData: Data) throws {
         let outer = try ProtoField.readAll(from: protobufData)
-        guard let error = outer.firstBytes(for: 1) else { throw ProbeDecodeError.malformed }
-        let errorFields = try ProtoField.readAll(from: error)
-        errorCode = Int(errorFields.firstVarint(for: 1) ?? 0)
-        errorMessage = errorFields.firstBytes(for: 2).flatMap { String(data: $0, encoding: .utf8) } ?? ""
-        let data = try outer.firstBytes(for: 2).map(ProtoField.readAll(from:)) ?? []
+        // `error` is an optional proto3 message.  A successful response may
+        // omit the message entirely and only carry `data`; only an explicitly
+        // present, non-length-delimited error field is malformed.
+        let errorField = outer.first { $0.number == 1 }
+        if let errorField {
+            guard let error = errorField.bytes else { throw ProbeDecodeError.malformed }
+            let errorFields = try ProtoField.readAll(from: error)
+            errorCode = Int(errorFields.firstVarint(for: 1) ?? 0)
+            errorMessage = errorFields.firstBytes(for: 2).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        } else {
+            errorCode = 0
+            errorMessage = ""
+        }
+
+        let dataField = outer.first { $0.number == 2 }
+        if let dataField {
+            guard dataField.bytes != nil else { throw ProbeDecodeError.malformed }
+        }
+        guard errorField != nil || dataField != nil else {
+            throw ProbeDecodeError.malformed
+        }
+        let data = try dataField?.bytes.map(ProtoField.readAll(from:)) ?? []
         rawThreads = data.bytes(for: 2)
     }
 }
@@ -1221,9 +1238,12 @@ private extension ThreadSummary {
         // preserving the fragment order used by the regular thread decoder.
         let content = fields.personalizedFirstPostPlainText
         guard !title.isEmpty || !content.isEmpty else { return nil }
-        let author = fields.firstBytes(for: 8).flatMap { try? ProtoField.readAll(from: $0) }
-        let authorName = author?.firstBytes(for: 3).flatMap { String(data: $0, encoding: .utf8) }
-            ?? author?.firstBytes(for: 1).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        // ThreadInfo.author is field 18 and User.name_show/name are fields
+        // 4/3.  Keep field 8 as a compatibility fallback for older fixtures.
+        let author = (fields.firstBytes(for: 18) ?? fields.firstBytes(for: 8))
+            .flatMap { try? ProtoField.readAll(from: $0) }
+        let authorName = author?.firstBytes(for: 4).flatMap { String(data: $0, encoding: .utf8) }
+            ?? author?.firstBytes(for: 3).flatMap { String(data: $0, encoding: .utf8) } ?? ""
         self.init(id: Int64(rawID),
                   forumName: fields.firstBytes(for: 28).flatMap { String(data: $0, encoding: .utf8) } ?? "",
                   title: title.isEmpty ? content : title,

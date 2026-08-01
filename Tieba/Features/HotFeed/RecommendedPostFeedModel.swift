@@ -15,13 +15,35 @@ final class RecommendedPostFeedModel {
     private var currentPage = 0
     private var loaded = false
     private var seen = Set<Int64>()
+    private static let initialRetryDelayNanoseconds: UInt64 = 250_000_000
 
     init(service: any TiebaReadOnlyServing = URLSessionTiebaReadOnlyClient()) { self.service = service }
 
     func loadIfNeeded() async {
-        guard !loaded else { return }
-        loaded = true
+        guard !loaded, state != .loading else { return }
         await replaceFirstPage(refreshing: false)
+
+        // The first request can be cancelled while SwiftUI is rebuilding the
+        // TabView during cold start, or fail once while the anonymous session
+        // is being established. Give the initial load one bounded retry so a
+        // transient startup failure does not strand the home page in error.
+        guard !Task.isCancelled else {
+            loaded = false
+            return
+        }
+        if threads.isEmpty, case .failed = state {
+            try? await Task.sleep(nanoseconds: Self.initialRetryDelayNanoseconds)
+            guard !Task.isCancelled else {
+                loaded = false
+                return
+            }
+            await replaceFirstPage(refreshing: false)
+        }
+
+        // Cancellation leaves the model idle so a subsequent SwiftUI task can
+        // start again; completed failures/empty responses are considered an
+        // attempted load and remain user-retryable.
+        loaded = !(threads.isEmpty && state == .idle)
     }
 
     func refresh() async {
@@ -75,6 +97,10 @@ final class RecommendedPostFeedModel {
             hasMore = page.hasMore && !unique.isEmpty
             state = unique.isEmpty ? .empty : .loaded
         } catch {
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                if threads.isEmpty { state = .idle }
+                return
+            }
             if threads.isEmpty { state = .failed(Self.message(for: error)) }
         }
     }

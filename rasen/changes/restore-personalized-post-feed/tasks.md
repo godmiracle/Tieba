@@ -21,5 +21,5 @@
 
 - [x] 4.1 添加确定性 protobuf 请求/响应 fixture 与单元测试。验收：覆盖 URL/`cmd`/multipart data、禁止身份材料、顶层错误、部分坏条目、映射、刷新替换、分页去重及追加失败保留。
 - [x] 4.2 更新 Debug UI fixture，覆盖默认推荐成功列表、刷新/追加、推荐失败态、热榜隔离与原生详情。验收：UI fixture 不依赖真实服务或账户。
-- [ ] 4.3 在 iPhone Air 执行 fixture UI 测试和真实匿名 smoke：启动默认推荐、刷新、按已验证规则加载更多、打开一条推荐帖子并切换热榜。验收：记录真实结果；若协议门失败，记录失败证据并只验收真实失败态，不将该变更标为“推荐帖子已恢复”。状态：2026-07-29 已补齐成功 fixture 的推荐行、分页与原生详情覆盖；本轮 `xcrun xcdevice list` 未能枚举 iPhone，因 `CoreSimulatorService / simdiskimaged` connection invalid，真机复验未执行。
-- [ ] 4.4 执行相关 build、单元/UI 测试、静态检查、`rasen validate --strict` 与 `git diff --check`。验收：仅提交本变更文件；不修改账户门控、原生详情实现或热榜请求语义。状态：2026-07-29 `swiftc -parse` 与 `git diff --check` 通过；Xcode build/test 被同一 Simulator service 故障阻断，待设备服务恢复后执行。
+- [ ] 4.3 在 iPhone Air 执行 fixture UI 测试和真实匿名 smoke：启动默认推荐、刷新、按已验证规则加载更多、打开一条推荐帖子并切换热榜。验收：记录真实结果；若协议门失败，记录失败证据并只验收真实失败态，不将该变更标为“推荐帖子已恢复”。状态：2026-08-01 推荐分页/原生详情 focused XCUITest 在 iPhone Air 1/1 通过；匿名接口 smoke 的历史证据仍为 2026-07-29（refresh 11 条、load-more 12 条），本轮直接 smoke 受 CoreSimulatorService / simdiskimaged 阻断，热榜切换未在该 focused 用例中复测。
+- [ ] 4.4 执行相关 build、单元/UI 测试、静态检查、`rasen validate --strict` 与 `git diff --check`。验收：仅提交本变更文件；不修改账户门控、原生详情实现或热榜请求语义。状态：`swiftc -frontend -parse`、`git diff --check`、两个严格规格校验和 focused XCUITest 通过；独立 iPhoneOS build、全量测试及当前匿名 smoke 受 CoreSimulatorService / simdiskimaged 阻断。

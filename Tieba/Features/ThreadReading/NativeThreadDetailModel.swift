@@ -38,7 +38,14 @@ final class NativeThreadDetailModel {
         return threadSummary.title
     }
 
-    var summary: ThreadSummary { threadSummary }
+    var summary: ThreadSummary {
+        guard let forumID = thread?.forumID, forumID > 0 else { return threadSummary }
+        return threadSummary.withForumID(forumID)
+    }
+
+    var favoritePostID: Int64? {
+        posts.first?.id
+    }
 
     func consumeSuccessfulVisit() -> ThreadSummary? {
         guard !hasRecordedSuccessfulVisit, (state == .loaded || state == .empty) else { return nil }

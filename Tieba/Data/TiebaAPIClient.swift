@@ -333,6 +333,7 @@ private struct LossyThreadPayload: Decodable {
 private struct ThreadPayload: Decodable {
     let id: Int64
     let forumName: String
+    let forumID: Int64?
     let title: String
     let summary: String
     let authorName: String
@@ -344,6 +345,7 @@ private struct ThreadPayload: Decodable {
     enum CodingKeys: String, CodingKey {
         case id = "thread_id"
         case forumName = "forum_name"
+        case forumID = "fid"
         case title
         case summary = "abstract"
         case authorName = "name_show"
@@ -365,6 +367,7 @@ private struct ThreadPayload: Decodable {
 
         id = decodedID
         forumName = container.compatibleString(forKey: .forumName) ?? ""
+        forumID = container.compatibleInteger64(forKey: .forumID)
         title = container.compatibleString(forKey: .title) ?? ""
         summary = container.compatibleString(forKey: .summary) ?? ""
         authorName = container.compatibleString(forKey: .authorName) ?? ""
@@ -378,6 +381,7 @@ private struct ThreadPayload: Decodable {
         ThreadSummary(
             id: id,
             forumName: forumName,
+            forumID: forumID,
             title: title.isEmpty ? summary : title,
             summary: title.isEmpty ? "" : summary,
             authorName: authorName,

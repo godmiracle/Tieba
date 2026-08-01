@@ -7,7 +7,7 @@ import WebKit
 @Suite(.serialized)
 struct LocalProfileLibraryTests {
     @Test
-    func visitDeduplicatesCapsHistoryAndKeepsFavoritesWhenBrowsingIsCleared() {
+    func visitDeduplicatesCapsHistoryWhenBrowsingIsCleared() {
         let store = InMemoryLocalProfileLibraryStore()
         let library = LocalProfileLibraryModel(store: store, historyLimit: 2)
         let first = makeReadOnlyTestThread(id: 1)
@@ -18,32 +18,24 @@ struct LocalProfileLibraryTests {
         library.recordVisit(second)
         library.recordVisit(first)
         library.recordVisit(third)
-        library.toggleFavorite(first)
         #expect(library.browsingRecords.count == 2)
         #expect(Set(library.browsingRecords.map(\.id)).count == 2)
         #expect(library.browsingRecords.contains(where: { $0.id == third.id }))
         library.clearBrowsingRecords()
 
         #expect(library.browsingRecords.isEmpty)
-        #expect(library.favoriteRecords.map(\.id) == [first.id])
-        #expect(store.loadFavoriteRecords().first?.snapshot.threadSummary == first)
     }
 
     @Test
-    func favoriteToggleAndClearAllPersistIndependentCollections() {
+    func clearingBrowsingRecordsPersistsImmediately() {
         let store = InMemoryLocalProfileLibraryStore()
         let library = LocalProfileLibraryModel(store: store)
         let thread = makeReadOnlyTestThread(id: 42)
 
         library.recordVisit(thread)
-        library.toggleFavorite(thread)
-        #expect(library.isFavorite(thread))
-        library.toggleFavorite(thread)
-        #expect(!library.isFavorite(thread))
         #expect(library.browsingRecords.count == 1)
-        library.clearAllLocalData()
+        library.clearBrowsingRecords()
         #expect(store.loadBrowsingRecords().isEmpty)
-        #expect(store.loadFavoriteRecords().isEmpty)
     }
 
     @Test
@@ -57,40 +49,28 @@ struct LocalProfileLibraryTests {
                 .init(snapshot: .init(thread: duplicateNewer), lastViewedAt: .init(timeIntervalSince1970: 30)),
                 .init(snapshot: .init(thread: newest), lastViewedAt: .init(timeIntervalSince1970: 20))
             ],
-            favorites: [
-                .init(snapshot: .init(thread: older), favoritedAt: .init(timeIntervalSince1970: 10)),
-                .init(snapshot: .init(thread: duplicateNewer), favoritedAt: .init(timeIntervalSince1970: 30))
-            ]
         )
 
         let library = LocalProfileLibraryModel(store: store, historyLimit: 1)
 
         #expect(library.browsingRecords.map(\.id) == [duplicateNewer.id])
-        #expect(library.favoriteRecords.map(\.id) == [duplicateNewer.id])
         #expect(store.loadBrowsingRecords() == library.browsingRecords)
-        #expect(store.loadFavoriteRecords() == library.favoriteRecords)
     }
 
     @Test
-    func corruptedUserDefaultsCollectionDoesNotPreventOtherCollectionFromLoading() {
+    func corruptedUserDefaultsBrowsingCollectionFallsBackToEmpty() {
         let suiteName = "TiebaTests.LocalProfileLibrary.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
-        let favorite = LocalFavoriteRecord(
-            snapshot: .init(thread: makeReadOnlyTestThread(id: 8)),
-            favoritedAt: .init(timeIntervalSince1970: 8)
-        )
         defaults.set(Data("not-json".utf8), forKey: UserDefaultsLocalProfileLibraryStore.Key.browsing)
-        defaults.set(try! JSONEncoder().encode([favorite]), forKey: UserDefaultsLocalProfileLibraryStore.Key.favorites)
 
         let library = LocalProfileLibraryModel(store: UserDefaultsLocalProfileLibraryStore(defaults: defaults))
 
         #expect(library.browsingRecords.isEmpty)
-        #expect(library.favoriteRecords == [favorite])
     }
 
     @Test
-    func nativeDetailOnlyConsumesLoadedOrEmptyOnceAndFavoritesDoNotReadOrWriteNetwork() async {
+    func nativeDetailOnlyConsumesLoadedOrEmptyOnceAndBrowsingDoesNotWriteNetwork() async {
         let summary = makeReadOnlyTestThread(id: 100)
         let store = InMemoryLocalProfileLibraryStore()
         let library = LocalProfileLibraryModel(store: store)
@@ -121,11 +101,7 @@ struct LocalProfileLibraryTests {
         await failed.loadIfNeeded()
         #expect(failed.consumeSuccessfulVisit() == nil)
 
-        library.toggleFavorite(summary)
-        #expect(library.isFavorite(summary))
         #expect(library.browsingRecords.map(\.id) == [summary.id])
-        library.toggleFavorite(summary)
-        #expect(!library.isFavorite(summary))
         #expect(readOnlyService.postRequestCount == 1)
     }
 }
@@ -194,6 +170,25 @@ struct RecommendedForumListModelTests {
 @MainActor
 @Suite(.serialized)
 struct RecommendedPostFeedModelTests {
+    @Test
+    func initialLoadRetriesOnceAfterTransientFailure() async {
+        let thread = makeRecommendedPost(id: 10)
+        let service = PersonalizedPageService(
+            pages: [1: .init(page: 1, threads: [thread], hasMore: false)]
+        )
+        service.transientFailures = 1
+        let model = RecommendedPostFeedModel(service: service)
+
+        await model.loadIfNeeded()
+
+        #expect(model.state == .loaded)
+        #expect(model.threads == [thread])
+        #expect(service.requests == [
+            .init(loadType: 1, page: 1),
+            .init(loadType: 1, page: 1)
+        ])
+    }
+
     @Test
     func refreshReplacesAndPaginationDeduplicatesWithoutLosingExistingPostsOnAppendFailure() async {
         let first = makeRecommendedPost(id: 1)
@@ -877,6 +872,7 @@ private func makeRecommendedPost(id: Int64) -> ThreadSummary {
 private final class PersonalizedPageService: TiebaReadOnlyServing, @unchecked Sendable {
     var pages: [Int: TiebaPersonalizedPostPage]
     var errorPages = Set<Int>()
+    var transientFailures = 0
     private(set) var requests: [PersonalizedPostPageRequest] = []
     private var suspendedPages = Set<Int>()
     private var requestWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
@@ -903,6 +899,10 @@ private final class PersonalizedPageService: TiebaReadOnlyServing, @unchecked Se
     func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage {
         requests.append(request)
         requestWaiters.removeValue(forKey: request.page)?.forEach { $0.resume() }
+        if transientFailures > 0 {
+            transientFailures -= 1
+            throw TestError.offline
+        }
         if errorPages.contains(request.page) { throw TestError.offline }
         if suspendedPages.contains(request.page) {
             return try await withCheckedThrowingContinuation { continuation in
@@ -1080,6 +1080,16 @@ struct TiebaReadOnlyServiceTests {
         let emptyEnvelope = try PersonalizedPostsProbeEnvelope(protobufData: successError)
         #expect(emptyEnvelope.errorCode == 0)
         #expect(emptyEnvelope.recoverableThreadCount == 0)
+
+        let dataOnlyEnvelope = try PersonalizedPostsProbeEnvelope(protobufData: ProtoFixture.message(
+            2,
+            ProtoFixture.message(2, ProtoFixture.concat(
+                ProtoFixture.varint(1, 43),
+                ProtoFixture.string(3, "仅数据包络")
+            ))
+        ))
+        #expect(dataOnlyEnvelope.errorCode == 0)
+        #expect(dataOnlyEnvelope.recoverableThreadCount == 1)
 
         let validThread = ProtoFixture.concat(
             ProtoFixture.varint(1, 42),
@@ -1702,5 +1712,25 @@ extension TiebaReadOnlyServiceTests {
         #expect(page.threads.last?.title == "首帖标题")
         #expect(page.threads.last?.summary == "")
         #expect(page.hasMore == false)
+    }
+
+    @Test
+    func personalizedPageDecoderAcceptsSuccessDataWithoutOptionalErrorEnvelope() throws {
+        let author = ProtoFixture.string(4, "推荐作者")
+        let thread = ProtoFixture.concat(
+            ProtoFixture.varint(1, 99),
+            ProtoFixture.string(3, "无错误包络标题"),
+            ProtoFixture.message(18, author)
+        )
+        let body = ProtoFixture.message(
+            2,
+            ProtoFixture.message(2, thread)
+        )
+
+        let page = try TiebaReadOnlyResponseDecoder().decodePersonalizedPostPage(from: body, page: 1)
+
+        #expect(page.threads.count == 1)
+        #expect(page.threads.first?.id == 99)
+        #expect(page.threads.first?.authorName == "推荐作者")
     }
 }

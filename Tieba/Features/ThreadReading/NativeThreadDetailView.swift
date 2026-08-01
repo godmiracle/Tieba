@@ -1,21 +1,35 @@
 import SwiftUI
 
+@MainActor
 struct NativeThreadDetailView: View {
     @State private var model: NativeThreadDetailModel
     @Bindable private var library: LocalProfileLibraryModel
+    private let loginModel: AccountLoginModel?
+    private let favoritesModel: AuthenticatedFavoritesModel?
+    private let accountGeneration: Int?
+    @State private var favoriteError: String?
 
     init(
         thread: ThreadSummary,
         library: LocalProfileLibraryModel,
-        service: any TiebaReadOnlyServing
+        service: any TiebaReadOnlyServing,
+        loginModel: AccountLoginModel? = nil,
+        favoritesModel: AuthenticatedFavoritesModel? = nil,
+        accountGeneration: Int? = nil
     ) {
         _model = State(initialValue: NativeThreadDetailModel(thread: thread, service: service))
         self.library = library
+        self.loginModel = loginModel
+        self.favoritesModel = favoritesModel
+        self.accountGeneration = accountGeneration
     }
 
     init(model: NativeThreadDetailModel, library: LocalProfileLibraryModel) {
         _model = State(initialValue: model)
         self.library = library
+        self.loginModel = nil
+        self.favoritesModel = nil
+        self.accountGeneration = nil
     }
 
     var body: some View {
@@ -50,14 +64,34 @@ struct NativeThreadDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button(
-                    library.isFavorite(model.summary) ? "取消收藏" : "收藏",
-                    systemImage: library.isFavorite(model.summary) ? "bookmark.fill" : "bookmark"
-                ) {
-                    library.toggleFavorite(model.summary)
+                if let favoritesModel, let accountGeneration {
+                    let isFavorite = favoritesModel.isFavorite(model.summary)
+                    Button(
+                        isFavorite ? "取消收藏" : "收藏",
+                        systemImage: isFavorite ? "bookmark.fill" : "bookmark"
+                    ) {
+                        Task {
+                            favoriteError = await favoritesModel.toggle(
+                                thread: model.summary,
+                                postID: model.favoritePostID,
+                                generation: accountGeneration
+                            )
+                        }
+                    }
+                    .disabled(
+                        favoritesModel.isMutating
+                            || (favoritesModel.state == .loading && favoritesModel.favorites.isEmpty)
+                            || (!isFavorite && model.favoritePostID == nil)
+                    )
+                    .accessibilityIdentifier("toggle-favorite")
+                    .accessibilityLabel(isFavorite ? "取消贴吧收藏" : "收藏到贴吧")
+                } else if let loginModel {
+                    Button("登录后收藏", systemImage: "bookmark") {
+                        Task { await loginModel.startLogin() }
+                    }
+                    .accessibilityIdentifier("login-for-favorite")
+                    .accessibilityLabel("登录后收藏")
                 }
-                .accessibilityIdentifier("toggle-local-favorite")
-                .accessibilityLabel(library.isFavorite(model.summary) ? "取消本机收藏" : "收藏到本机")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("刷新", systemImage: "arrow.clockwise") {
@@ -69,9 +103,20 @@ struct NativeThreadDetailView: View {
         }
         .task {
             await model.loadIfNeeded()
+            if let favoritesModel, let accountGeneration {
+                await favoritesModel.loadIfNeeded(generation: accountGeneration)
+            }
             recordSuccessfulVisitIfNeeded()
         }
         .onChange(of: model.state) { _, _ in recordSuccessfulVisitIfNeeded() }
+        .alert(
+            "收藏操作失败",
+            isPresented: Binding(get: { favoriteError != nil }, set: { if !$0 { favoriteError = nil } })
+        ) {
+            Button("好") { favoriteError = nil }
+        } message: {
+            Text(favoriteError ?? "请稍后重试。")
+        }
     }
 
     private func recordSuccessfulVisitIfNeeded() {
