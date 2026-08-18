@@ -13,6 +13,7 @@ enum UITestingFixture {
             summary: "固定本机资料样本。", authorName: "本机用户", avatarURL: nil,
             replyCount: 1, agreeCount: 1, createdAt: .now
         )
+
         let store = InMemoryLocalProfileLibraryStore()
         let library = LocalProfileLibraryModel(store: store)
         let detailService = FixtureDetailService()
@@ -28,7 +29,9 @@ enum UITestingFixture {
             hotFeedModel: HotFeedModel(service: HotFeedService()),
             recommendedPostFeed: RecommendedPostFeedModel(
                 service: RecommendedService(
-                    failsFirstInitialRequest: ProcessInfo.processInfo.arguments.contains("-ui-testing-recommendation-transient-failure")
+                    failsFirstInitialRequest: ProcessInfo.processInfo.arguments.contains("-ui-testing-recommendation-transient-failure"),
+                    multiPage: ProcessInfo.processInfo.arguments.contains("-ui-testing-recommendation-multi-page"),
+                    duplicatePage: ProcessInfo.processInfo.arguments.contains("-ui-testing-recommendation-duplicate-page")
                 )
             ),
             library: library,
@@ -227,6 +230,8 @@ enum UITestingFixture {
 
     private struct RecommendedService: TiebaReadOnlyServing {
         private let failsFirstInitialRequest: Bool
+        private let multiPage: Bool
+        private let duplicatePage: Bool
         private let state = RecommendedServiceState()
         private let firstPageThreads = (0..<11).map { offset in
             ThreadSummary(
@@ -242,10 +247,13 @@ enum UITestingFixture {
             )
         }
         private let secondThread = ThreadSummary(id: 20_260_740, forumName: "推荐测试吧", title: "UI 测试推荐帖第二页", summary: "分页固定推荐样本。", authorName: "推荐用户", avatarURL: nil, replyCount: 4, agreeCount: 5, createdAt: .now)
+        private let thirdThread = ThreadSummary(id: 20_260_741, forumName: "推荐测试吧", title: "UI 测试推荐帖第三页", summary: "分页固定推荐样本。", authorName: "推荐用户", avatarURL: nil, replyCount: 5, agreeCount: 6, createdAt: .now)
         private let emptyPage = TiebaPageInfo(pageSize: 0, currentPage: 1, totalCount: 0, totalPage: 1, hasMore: false, hasPrevious: false)
 
-        init(failsFirstInitialRequest: Bool = false) {
+        init(failsFirstInitialRequest: Bool = false, multiPage: Bool = false, duplicatePage: Bool = false) {
             self.failsFirstInitialRequest = failsFirstInitialRequest
+            self.multiPage = multiPage
+            self.duplicatePage = duplicatePage
         }
 
         func fetchForumInfo(_ request: TiebaForumInfoRequest) async throws -> TiebaForumInfo { throw TiebaReadOnlyClientError.emptyContent }
@@ -264,7 +272,13 @@ enum UITestingFixture {
             case 1:
                 return TiebaPersonalizedPostPage(page: 1, threads: firstPageThreads, hasMore: true)
             case 2:
-                return TiebaPersonalizedPostPage(page: 2, threads: [firstPageThreads[0], secondThread], hasMore: false)
+                return TiebaPersonalizedPostPage(
+                    page: 2,
+                    threads: duplicatePage ? [firstPageThreads[0]] : [firstPageThreads[0], secondThread],
+                    hasMore: multiPage || duplicatePage
+                )
+            case 3 where multiPage || duplicatePage:
+                return TiebaPersonalizedPostPage(page: 3, threads: [thirdThread], hasMore: false)
             default:
                 return TiebaPersonalizedPostPage(page: request.page, threads: [], hasMore: false)
             }
@@ -280,6 +294,16 @@ enum UITestingFixture {
             pageSize: 30, currentPage: 1, totalCount: 1, totalPage: 1, hasMore: false, hasPrevious: false
         )
 
+        private let thread = TiebaReadOnlyThread(
+            id: 20_260_701, forumID: 1, forumName: "本机测试吧", title: "UI 测试搜索结果",
+            summary: "固定搜索结果内容。", authorName: "搜索用户", replyCount: 2,
+            viewCount: 10, createdAt: nil, updatedAt: nil, isPinned: false, isGood: false
+        )
+
+        private func matchesFixtureForumName(_ value: String) -> Bool {
+            value == forum.name || value == "fixture"
+        }
+
         func fetchPosts(_ request: TiebaPostPageRequest) async throws -> TiebaPostPage {
             let thread = TiebaReadOnlyThread(
                 id: request.threadID, forumID: 1, forumName: "本机测试吧", title: "UI 测试本机资料帖",
@@ -293,10 +317,33 @@ enum UITestingFixture {
             return TiebaPostPage(forum: forum, thread: thread, page: page, posts: [post])
         }
 
-        func fetchForumInfo(_ request: TiebaForumInfoRequest) async throws -> TiebaForumInfo { throw TiebaReadOnlyClientError.emptyContent }
-        func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage { throw TiebaReadOnlyClientError.emptyContent }
+        func fetchForumInfo(_ request: TiebaForumInfoRequest) async throws -> TiebaForumInfo {
+            guard matchesFixtureForumName(request.forumName) else { throw TiebaReadOnlyClientError.emptyContent }
+            return forum
+        }
+
+        func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage {
+            guard matchesFixtureForumName(request.forumName) else { throw TiebaReadOnlyClientError.emptyContent }
+            return TiebaThreadPage(forum: forum, page: page, threads: [thread])
+        }
+
         func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage { throw TiebaReadOnlyClientError.emptyContent }
-        func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage { throw TiebaReadOnlyClientError.emptyContent }
+
+        func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage {
+            guard matchesFixtureForumName(request.forumName) else { throw TiebaReadOnlyClientError.emptyContent }
+            let result = TiebaSearchResult(
+                id: 20_260_702,
+                threadID: thread.id,
+                postID: 20_260_702,
+                forumName: forum.name,
+                title: thread.title,
+                text: "固定搜索结果内容。",
+                authorName: "搜索用户",
+                isComment: false,
+                createdAt: nil
+            )
+            return TiebaSearchPage(page: page, results: [result])
+        }
         func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] { [] }
         func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage { .init(page: request.page, threads: [], hasMore: false) }
     }

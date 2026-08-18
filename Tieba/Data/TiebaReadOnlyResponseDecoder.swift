@@ -1191,7 +1191,12 @@ extension TiebaReadOnlyResponseDecoder {
             throw TiebaReadOnlyClientError.server(code: Int32(envelope.errorCode), message: envelope.errorMessage)
         }
         let threads = envelope.rawThreads.compactMap(ThreadSummary.init(personalizedProto:))
-        return TiebaPersonalizedPostPage(page: page, threads: threads, hasMore: envelope.rawThreads.count >= 11)
+        // The personalized response has no reliable page metadata. The
+        // service can return a short non-empty page while later pages still
+        // contain posts, so a page-size threshold prematurely stops scrolling.
+        // Treat an empty page as the end and let the next request establish
+        // whether a non-empty page was the final one.
+        return TiebaPersonalizedPostPage(page: page, threads: threads, hasMore: !threads.isEmpty)
     }
 }
 

@@ -39,10 +39,28 @@ struct ForumThreadsView: View {
             .accessibilityIdentifier("forum-threads-\(forum.id)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                Button("刷新", systemImage: "arrow.clockwise") {
-                    Task { await model.reload() }
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        SearchView(
+                            service: detailService,
+                            library: library,
+                            detailService: detailService,
+                            loginModel: loginModel,
+                            favoritesModel: favoritesModel,
+                            accountGeneration: accountGeneration,
+                            initialForumName: forum.name
+                        )
+                    } label: {
+                        Label("吧内搜索", systemImage: "magnifyingglass")
+                    }
+                    .accessibilityIdentifier("forum-search")
                 }
-                .disabled(model.state == .loading)
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("刷新", systemImage: "arrow.clockwise") {
+                        Task { await model.reload() }
+                    }
+                    .disabled(model.state == .loading)
+                }
             }
             .refreshable { await model.reload() }
             .task { await model.loadIfNeeded() }

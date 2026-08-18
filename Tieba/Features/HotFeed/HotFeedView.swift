@@ -6,7 +6,7 @@ struct HotFeedView: View {
     @State private var model: HotFeedModel
     @State private var recommendedPostFeed: RecommendedPostFeedModel
     @State private var source: HomeSource = .recommendation
-    @State private var recommendationHasUserScrolled = false
+    @State private var isShowingRecommendationScrollToTop = false
     private let library: LocalProfileLibraryModel
     private let detailService: any TiebaReadOnlyServing
     private let loginModel: AccountLoginModel?
@@ -46,6 +46,35 @@ struct HotFeedView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                NavigationLink {
+                    SearchView(
+                        service: detailService,
+                        library: library,
+                        detailService: detailService,
+                        loginModel: loginModel,
+                        favoritesModel: favoritesModel,
+                        accountGeneration: accountGeneration
+                    )
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(theme.palette.secondaryText)
+                        Text("搜索贴吧、帖子")
+                            .foregroundStyle(theme.palette.secondaryText)
+                        Spacer()
+                    }
+                    .font(.body)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(theme.palette.surface, in: .rect(cornerRadius: 14))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("home-search-entry")
+                .accessibilityLabel("搜索贴吧、帖子")
+                .padding(.horizontal)
+                .padding(.top, 8)
+                .padding(.bottom, 2)
+
                 Picker("首页内容", selection: $source) {
                     ForEach(HomeSource.allCases) { source in
                         Text(source.title).tag(source)
@@ -67,10 +96,8 @@ struct HotFeedView: View {
             .background(theme.palette.pageBackground)
             .navigationTitle("首页")
             .navigationBarTitleDisplayMode(.inline)
-            .onChange(of: source) { _, newSource in
-                if newSource == .recommendation {
-                    recommendationHasUserScrolled = false
-                }
+            .onChange(of: source) { _, _ in
+                isShowingRecommendationScrollToTop = false
             }
             // Keep the initial-load task outside the state-dependent content
             // branches. Changing from loading to loaded/failed replaces the
@@ -164,58 +191,90 @@ struct HotFeedView: View {
             ContentUnavailableView("暂无推荐帖子", systemImage: "text.page.badge.magnifyingglass", description: Text("稍后再试。"))
                 .accessibilityIdentifier("recommended-posts-empty")
         default:
-            List {
-                Section("推荐帖子") {
-                    ForEach(recommendedPostFeed.threads) { thread in
-                        NavigationLink(value: thread) { ThreadRow(thread: thread) }
-                            .accessibilityIdentifier("recommended-thread-row-\(thread.id)")
-                            .onAppear {
-                                guard recommendationHasUserScrolled,
-                                      thread.id == recommendedLoadMoreTriggerID else { return }
-                                Task { await recommendedPostFeed.loadMore() }
+            ScrollViewReader { proxy in
+                ZStack(alignment: .bottomTrailing) {
+                    List {
+                        Section("推荐帖子") {
+                            ForEach(recommendedPostFeed.threads) { thread in
+                                NavigationLink(value: thread) { ThreadRow(thread: thread) }
+                                    .accessibilityIdentifier("recommended-thread-row-\(thread.id)")
                             }
-                    }
-                }
-                if recommendedPostFeed.hasMore {
-                    Section {
-                        Button(recommendedPostFeed.isLoadingMore ? "正在加载…" : "加载更多") {
-                            Task { await recommendedPostFeed.loadMore() }
                         }
-                        .disabled(recommendedPostFeed.isLoadingMore || recommendedPostFeed.appendError != nil)
-                        .accessibilityIdentifier("recommended-load-more")
-                        .accessibilityHint("继续下滑可自动加载更多推荐帖子")
+                        if recommendedPostFeed.hasMore {
+                            Section {
+                                Button(recommendedPostFeed.isLoadingMore ? "正在加载…" : "加载更多") {
+                                    Task { await recommendedPostFeed.loadMore() }
+                                }
+                                .disabled(recommendedPostFeed.isLoadingMore || recommendedPostFeed.appendError != nil)
+                                .accessibilityIdentifier("recommended-load-more")
+                                .accessibilityHint("继续下滑可自动加载更多推荐帖子")
+                            }
+                        }
+                        if let message = recommendedPostFeed.appendError {
+                            Section { Button("加载更多失败：\(message)，重试") { Task { await recommendedPostFeed.retry() } } }
+                        }
+                    }
+                    .listStyle(.plain)
+                    .readingListAppearance(theme)
+                    // A row's `onAppear` is not a stable pagination trigger for a
+                    // SwiftUI List: rows may be created eagerly or skipped during a
+                    // fast drag. Use the list's geometry and prefetch before the
+                    // viewport reaches the end instead.
+                    .onScrollGeometryChange(for: RecommendationScrollState.self) { geometry in
+                        let contentOffset = geometry.contentOffset.y + geometry.contentInsets.top
+                        let visibleBottom = geometry.contentOffset.y + geometry.containerSize.height
+                        let contentBottom = geometry.contentSize.height - geometry.contentInsets.bottom
+                        return RecommendationScrollState(
+                            hasScrolled: contentOffset > 0,
+                            nearBottom: visibleBottom >= contentBottom - Self.recommendationPrefetchDistance,
+                            showScrollToTop: contentOffset > Self.recommendationScrollToTopThreshold
+                        )
+                    } action: { _, scrollState in
+                        isShowingRecommendationScrollToTop = scrollState.showScrollToTop
+                        guard scrollState.hasScrolled, scrollState.nearBottom else { return }
+                        Task { await recommendedPostFeed.loadMore() }
+                    }
+
+                    if isShowingRecommendationScrollToTop,
+                       let firstThreadID = recommendedPostFeed.threads.first?.id {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.35)) {
+                                proxy.scrollTo(firstThreadID, anchor: .top)
+                            }
+                        } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.headline.weight(.semibold))
+                                .foregroundStyle(theme.palette.accent)
+                                .frame(width: 44, height: 44)
+                                .background(theme.palette.surface, in: Circle())
+                                .overlay {
+                                    Circle()
+                                        .stroke(theme.palette.separator.opacity(0.8), lineWidth: 1)
+                                }
+                                .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("recommended-scroll-to-top")
+                        .accessibilityLabel("回到顶部")
+                        .accessibilityHint("返回推荐帖子列表顶部")
+                        .padding(.trailing, 16)
+                        .padding(.bottom, 76)
+                        .transition(.scale.combined(with: .opacity))
                     }
                 }
-                if let message = recommendedPostFeed.appendError {
-                    Section { Button("加载更多失败：\(message)，重试") { Task { await recommendedPostFeed.retry() } } }
+                .animation(.easeInOut(duration: 0.2), value: isShowingRecommendationScrollToTop)
+                .navigationDestination(for: ThreadSummary.self) {
+                    NativeThreadDetailView(
+                        thread: $0,
+                        library: library,
+                        service: detailService,
+                        loginModel: loginModel,
+                        favoritesModel: favoritesModel,
+                        accountGeneration: accountGeneration
+                    )
                 }
-            }
-            .listStyle(.plain)
-            .readingListAppearance(theme)
-            // SwiftUI may eagerly call `onAppear` for rows outside the viewport.
-            // Do not turn that prefetch into an unsolicited page request; the
-            // first automatic append is enabled only after a real list drag.
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 10).onEnded { value in
-                    guard abs(value.translation.height) >= 10 else { return }
-                    recommendationHasUserScrolled = true
-                }
-            )
-            .navigationDestination(for: ThreadSummary.self) {
-                NativeThreadDetailView(
-                    thread: $0,
-                    library: library,
-                    service: detailService,
-                    loginModel: loginModel,
-                    favoritesModel: favoritesModel,
-                    accountGeneration: accountGeneration
-                )
             }
         }
-    }
-
-    private var recommendedLoadMoreTriggerID: ThreadSummary.ID? {
-        recommendedPostFeed.threads.suffix(3).first?.id
     }
 
     private var feedList: some View {
@@ -261,6 +320,15 @@ struct HotFeedView: View {
                 accountGeneration: accountGeneration
             )
         }
+    }
+
+    private static let recommendationPrefetchDistance: CGFloat = 600
+    private static let recommendationScrollToTopThreshold: CGFloat = 600
+
+    private struct RecommendationScrollState: Equatable {
+        let hasScrolled: Bool
+        let nearBottom: Bool
+        let showScrollToTop: Bool
     }
 
     private var refreshAccessibilityValue: String {

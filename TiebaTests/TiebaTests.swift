@@ -284,7 +284,7 @@ struct RecommendedPostFeedModelTests {
     }
 
     @Test
-    func refreshDoesNotRaceAnInFlightAppend() async {
+    func refreshSupersedesAnInFlightAppend() async {
         let first = makeRecommendedPost(id: 1)
         let second = makeRecommendedPost(id: 2)
         let refreshed = makeRecommendedPost(id: 3)
@@ -305,12 +305,39 @@ struct RecommendedPostFeedModelTests {
         await model.refresh()
         #expect(service.requests == [
             .init(loadType: 1, page: 1),
-            .init(loadType: 2, page: 2)
+            .init(loadType: 2, page: 2),
+            .init(loadType: 1, page: 1)
         ])
+        #expect(model.threads.map(\.id) == [3])
 
         service.resume(page: 2)
         await append.value
+        #expect(model.threads.map(\.id) == [3])
+    }
+
+    @Test
+    func paginationContinuesPastDuplicateOnlyPage() async {
+        let first = makeRecommendedPost(id: 1)
+        let second = makeRecommendedPost(id: 2)
+        let service = PersonalizedPageService(
+            pages: [
+                1: .init(page: 1, threads: [first], hasMore: true),
+                2: .init(page: 2, threads: [first], hasMore: true),
+                3: .init(page: 3, threads: [second], hasMore: false)
+            ]
+        )
+        let model = RecommendedPostFeedModel(service: service)
+
+        await model.loadIfNeeded()
+        await model.loadMore()
+
+        #expect(service.requests == [
+            .init(loadType: 1, page: 1),
+            .init(loadType: 2, page: 2),
+            .init(loadType: 2, page: 3)
+        ])
         #expect(model.threads.map(\.id) == [1, 2])
+        #expect(!model.hasMore)
     }
 }
 
@@ -1472,6 +1499,63 @@ struct TiebaReadOnlyServiceTests {
     }
 }
 
+@MainActor
+@Suite(.serialized)
+struct SearchModelTests {
+    @Test
+    func exactForumSearchLoadsForumResult() async {
+        let model = SearchModel(service: MockTiebaReadOnlyService.fixture())
+        model.query = " swift "
+
+        await model.submit()
+
+        #expect(model.state == .loaded)
+        #expect(model.forum?.name == "swift")
+        #expect(model.results.isEmpty)
+    }
+
+    @Test
+    func postSearchRequiresForumAndLoadsResults() async {
+        let model = SearchModel(service: MockTiebaReadOnlyService.fixture())
+        model.mode = .posts
+        model.forumName = "swift"
+        model.query = "async"
+
+        await model.submit()
+
+        #expect(model.state == .loaded)
+        #expect(model.results.map(\.title) == ["搜索标题"])
+        #expect(model.threadSummary(for: model.results[0]).id == 100)
+    }
+
+    @Test
+    func emptySearchInputShowsValidationState() async {
+        let model = SearchModel(service: MockTiebaReadOnlyService.fixture())
+        model.query = "  "
+
+        await model.submit()
+
+        #expect(model.state == .failed("请输入搜索内容。"))
+        #expect(model.forum == nil)
+        #expect(model.results.isEmpty)
+    }
+
+    @Test
+    func changingSearchModeClearsPreviousResult() async {
+        let model = SearchModel(service: MockTiebaReadOnlyService.fixture())
+        model.query = "swift"
+        await model.submit()
+        #expect(model.forum != nil)
+
+        model.mode = .posts
+        model.reset()
+
+        #expect(model.state == .idle)
+        #expect(model.forum == nil)
+        #expect(model.results.isEmpty)
+    }
+}
+
 private extension MockTiebaReadOnlyService {
     static func fixture() -> MockTiebaReadOnlyService {
         let forum = TiebaForumInfo(
@@ -1757,7 +1841,7 @@ extension TiebaReadOnlyServiceTests {
         #expect(page.threads.first?.summary == "第一段第二段")
         #expect(page.threads.last?.title == "首帖标题")
         #expect(page.threads.last?.summary == "")
-        #expect(page.hasMore == false)
+        #expect(page.hasMore)
     }
 
     @Test
@@ -1778,5 +1862,6 @@ extension TiebaReadOnlyServiceTests {
         #expect(page.threads.count == 1)
         #expect(page.threads.first?.id == 99)
         #expect(page.threads.first?.authorName == "推荐作者")
+        #expect(page.hasMore)
     }
 }

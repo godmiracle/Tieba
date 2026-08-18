@@ -69,6 +69,75 @@ final class TiebaUITests: XCTestCase {
     }
 
     @MainActor
+    func testHomeSearchFindsForumAndOpensForumThreads() throws {
+        let app = launchFixtureApp()
+
+        let searchEntry = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "home-search-entry"))
+            .firstMatch
+        XCTAssertTrue(searchEntry.waitForExistence(timeout: 5), "首页未显示搜索入口")
+        searchEntry.tap()
+
+        XCTAssertTrue(app.navigationBars["搜索"].waitForExistence(timeout: 5), "搜索页未打开")
+        let query = app.textFields["search-query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 5), "搜索页未显示贴吧搜索输入框")
+        query.tap()
+        query.typeText("fixture")
+        app.buttons["search-submit"].tap()
+
+        let forumResult = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "search-forum-result-1"))
+            .firstMatch
+        XCTAssertTrue(forumResult.waitForExistence(timeout: 5), "贴吧搜索没有显示 fixture 结果")
+        forumResult.tap()
+
+        XCTAssertTrue(
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == %@", "forum-threads-1"))
+                .firstMatch.waitForExistence(timeout: 5),
+            "贴吧搜索结果未进入主题列表"
+        )
+    }
+
+    @MainActor
+    func testSearchPostsOpensNativeThreadDetail() throws {
+        let app = launchFixtureApp()
+
+        let searchEntry = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "home-search-entry"))
+            .firstMatch
+        XCTAssertTrue(searchEntry.waitForExistence(timeout: 5), "首页未显示搜索入口")
+        searchEntry.tap()
+
+        let kind = app.segmentedControls["search-kind"]
+        XCTAssertTrue(kind.waitForExistence(timeout: 5), "搜索页未显示搜索类型切换")
+        kind.buttons["帖子"].tap()
+
+        let forumName = app.textFields["search-forum-name"]
+        let query = app.textFields["search-query"]
+        XCTAssertTrue(forumName.waitForExistence(timeout: 5), "帖子搜索未显示贴吧输入框")
+        XCTAssertTrue(query.waitForExistence(timeout: 5), "帖子搜索未显示关键词输入框")
+        forumName.tap()
+        forumName.typeText("fixture")
+        query.tap()
+        query.typeText("search")
+        app.buttons["search-submit"].tap()
+
+        let result = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "search-result-20260702"))
+            .firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 5), "帖子搜索没有显示 fixture 结果")
+        result.tap()
+
+        XCTAssertTrue(
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == %@", "native-thread-detail"))
+                .firstMatch.waitForExistence(timeout: 5),
+            "帖子搜索结果未进入原生帖子详情"
+        )
+    }
+
+    @MainActor
     func testDefaultRecommendationPaginatesAndOpensNativeThreadDetail() throws {
         let app = launchFixtureApp()
 
@@ -117,6 +186,91 @@ final class TiebaUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(nativeReader.waitForExistence(timeout: 5), "推荐帖子未进入原生帖子详情")
         XCTAssertFalse(app.otherElements["web-reading-surface"].exists, "推荐帖子不应回退到网页阅读器")
+    }
+
+    @MainActor
+    func testRecommendationScrollToTopButtonReturnsToFirstPost() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-recommendation-multi-page"])
+
+        let firstRecommendedThread = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "recommended-thread-row-20260729"))
+            .firstMatch
+        XCTAssertTrue(firstRecommendedThread.waitForExistence(timeout: 5), "推荐默认入口未显示 fixture 帖子")
+
+        let table = app.tables.firstMatch
+        let collection = app.collectionViews.firstMatch
+        let list = table.exists ? table : (collection.exists ? collection : app.scrollViews.firstMatch)
+        XCTAssertTrue(list.exists, "推荐帖子列表未显示")
+        list.swipeUp()
+        list.swipeUp()
+
+        XCTAssertTrue(
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == %@", "recommended-thread-row-20260740"))
+                .firstMatch.waitForExistence(timeout: 5),
+            "下滑后推荐流第二页没有出现"
+        )
+
+        let scrollToTop = app.buttons["recommended-scroll-to-top"]
+        XCTAssertTrue(scrollToTop.waitForExistence(timeout: 5), "下滑后未显示回到顶部按钮")
+        scrollToTop.tap()
+
+        let topExpectation = expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: firstRecommendedThread)
+        XCTAssertEqual(XCTWaiter.wait(for: [topExpectation], timeout: 5), .completed, "点击回到顶部后第一页帖子不可见")
+        XCTAssertTrue(firstRecommendedThread.isHittable, "点击回到顶部后首条推荐帖未回到可视区域")
+    }
+
+    @MainActor
+    func testRecommendationContinuesAppendingAfterAShortPage() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-recommendation-multi-page"])
+
+        let firstRecommendedThread = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "recommended-thread-row-20260729"))
+            .firstMatch
+        XCTAssertTrue(firstRecommendedThread.waitForExistence(timeout: 5), "推荐默认入口未显示 fixture 帖子")
+
+        let secondRecommendedThread = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "recommended-thread-row-20260740"))
+            .firstMatch
+        let thirdRecommendedThread = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "recommended-thread-row-20260741"))
+            .firstMatch
+
+        let table = app.tables.firstMatch
+        let collection = app.collectionViews.firstMatch
+        let list = table.exists ? table : (collection.exists ? collection : app.scrollViews.firstMatch)
+        XCTAssertTrue(list.exists, "推荐帖子列表未显示")
+        list.swipeUp()
+        list.swipeUp()
+        XCTAssertTrue(secondRecommendedThread.waitForExistence(timeout: 5), "推荐流第二页没有自动追加 fixture 帖子")
+
+        list.swipeUp()
+        list.swipeUp()
+        XCTAssertTrue(thirdRecommendedThread.waitForExistence(timeout: 5), "短分页追加后，继续下滑没有自动加载第三页")
+    }
+
+    @MainActor
+    func testRecommendationContinuesAppendingAfterADuplicateOnlyPage() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-recommendation-duplicate-page"])
+
+        let firstRecommendedThread = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "recommended-thread-row-20260729"))
+            .firstMatch
+        XCTAssertTrue(firstRecommendedThread.waitForExistence(timeout: 5), "推荐默认入口未显示 fixture 帖子")
+
+        let thirdRecommendedThread = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "recommended-thread-row-20260741"))
+            .firstMatch
+        let table = app.tables.firstMatch
+        let collection = app.collectionViews.firstMatch
+        let list = table.exists ? table : (collection.exists ? collection : app.scrollViews.firstMatch)
+        XCTAssertTrue(list.exists, "推荐帖子列表未显示")
+        list.swipeUp()
+        list.swipeUp()
+        list.swipeUp()
+        list.swipeUp()
+
+        XCTAssertTrue(thirdRecommendedThread.waitForExistence(timeout: 5), "推荐流遇到重复分页后，继续下滑没有加载后续新帖子")
     }
 
     @MainActor
