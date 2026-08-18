@@ -312,6 +312,91 @@ final class TiebaUITests: XCTestCase {
     }
 
     @MainActor
+    func testNativeThreadDetailLoadsMorePostsWhenScrollingToTheBottom() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-detail-multi-page"])
+
+        let homeContentSource = app.segmentedControls["home-content-source"]
+        XCTAssertTrue(homeContentSource.waitForExistence(timeout: 5), "未找到首页内容分区控件")
+        homeContentSource.buttons["热榜"].tap()
+
+        let threadRow = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "thread-row-"))
+            .firstMatch
+        XCTAssertTrue(threadRow.waitForExistence(timeout: 5), "热门流没有提供可打开的帖子")
+        threadRow.tap()
+
+        let nativeReader = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "native-thread-detail"))
+            .firstMatch
+        XCTAssertTrue(nativeReader.waitForExistence(timeout: 5), "未进入原生帖子详情")
+
+        let secondPagePost = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "native-thread-post-floor-13"))
+            .firstMatch
+        XCTAssertFalse(secondPagePost.exists, "第二页帖子不应在首次加载时出现")
+
+        let table = app.tables.firstMatch
+        let collection = app.collectionViews.firstMatch
+        let list = table.exists ? table : (collection.exists ? collection : app.scrollViews.firstMatch)
+        XCTAssertTrue(list.exists, "帖子详情列表未显示")
+        list.swipeUp()
+        list.swipeUp()
+
+        XCTAssertTrue(
+            secondPagePost.waitForExistence(timeout: 5),
+            "下滑到详情底部后没有追加第二页楼层"
+        )
+    }
+
+    @MainActor
+    func testNativeThreadDetailScrollToTopButtonReturnsToFirstPost() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-detail-multi-page"])
+
+        let homeContentSource = app.segmentedControls["home-content-source"]
+        XCTAssertTrue(homeContentSource.waitForExistence(timeout: 5), "未找到首页内容分区控件")
+        homeContentSource.buttons["热榜"].tap()
+
+        let threadRow = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "thread-row-"))
+            .firstMatch
+        XCTAssertTrue(threadRow.waitForExistence(timeout: 5), "热门流没有提供可打开的帖子")
+        threadRow.tap()
+
+        let nativeReader = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "native-thread-detail"))
+            .firstMatch
+        XCTAssertTrue(nativeReader.waitForExistence(timeout: 5), "未进入原生帖子详情")
+
+        let firstPost = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "native-thread-post-floor-1"))
+            .firstMatch
+        XCTAssertTrue(firstPost.waitForExistence(timeout: 5), "详情第一页楼层未显示")
+
+        let table = app.tables.firstMatch
+        let collection = app.collectionViews.firstMatch
+        let list = table.exists ? table : (collection.exists ? collection : app.scrollViews.firstMatch)
+        XCTAssertTrue(list.exists, "帖子详情列表未显示")
+        for _ in 0..<4 {
+            list.swipeUp()
+        }
+
+        let scrollToTop = app.buttons["native-thread-scroll-to-top"]
+        XCTAssertTrue(scrollToTop.waitForExistence(timeout: 5), "下滑后未显示详情页回到顶部按钮")
+        scrollToTop.tap()
+
+        let topExpectation = expectation(
+            for: NSPredicate(format: "isHittable == true"),
+            evaluatedWith: firstPost
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [topExpectation], timeout: 5),
+            .completed,
+            "点击回到顶部后详情第一页楼层不可见"
+        )
+        XCTAssertTrue(firstPost.isHittable, "点击回到顶部后第一楼未回到可视区域")
+    }
+
+    @MainActor
     func testReadingThemeSettingsIsTheSingleDiscoverableEntry() throws {
         let app = launchFixtureApp(extraArguments: ["-ui-testing-reset-reading-theme"])
         XCTAssertFalse(app.buttons["reading-theme-menu"].exists, "首页不应再显示重复的阅读主题工具栏入口")

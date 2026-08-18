@@ -16,7 +16,9 @@ enum UITestingFixture {
 
         let store = InMemoryLocalProfileLibraryStore()
         let library = LocalProfileLibraryModel(store: store)
-        let detailService = FixtureDetailService()
+        let detailService = FixtureDetailService(
+            multiPage: ProcessInfo.processInfo.arguments.contains("-ui-testing-detail-multi-page")
+        )
         if !ProcessInfo.processInfo.arguments.contains("-ui-testing-empty-profile") {
             library.recordVisit(sample)
         }
@@ -286,6 +288,7 @@ enum UITestingFixture {
     }
 
     private struct FixtureDetailService: TiebaReadOnlyServing {
+        private let multiPage: Bool
         private let forum = TiebaForumInfo(
             id: 1, name: "本机测试吧", category: "", subcategory: "", avatarURL: nil,
             slogan: "", memberCount: 0, postCount: 0, threadCount: 0, hasManagers: false
@@ -300,6 +303,10 @@ enum UITestingFixture {
             viewCount: 10, createdAt: nil, updatedAt: nil, isPinned: false, isGood: false
         )
 
+        init(multiPage: Bool = false) {
+            self.multiPage = multiPage
+        }
+
         private func matchesFixtureForumName(_ value: String) -> Bool {
             value == forum.name || value == "fixture"
         }
@@ -310,11 +317,35 @@ enum UITestingFixture {
                 summary: "固定本机详情样本。", authorName: "本机用户", replyCount: 1,
                 viewCount: 1, createdAt: nil, updatedAt: nil, isPinned: false, isGood: false
             )
-            let post = TiebaPost(
-                id: request.threadID, threadID: request.threadID, floor: 1, authorID: 1,
-                authorName: "本机用户", createdAt: nil, fragments: [.text("固定原生详情内容。")], commentCount: 0
+            if multiPage {
+                let responsePage = request.page == 1
+                    ? TiebaPageInfo(pageSize: 12, currentPage: 1, totalCount: 13, totalPage: 2, hasMore: true, hasPrevious: false)
+                    : TiebaPageInfo(pageSize: 12, currentPage: 2, totalCount: 13, totalPage: 2, hasMore: false, hasPrevious: true)
+                let posts = request.page == 1
+                    ? (1...12).map { floor in
+                        makePost(
+                            threadID: request.threadID,
+                            floor: floor,
+                            text: "固定原生详情第\(floor)楼，用于验证继续下滑会加载下一页。\(String(repeating: "详情内容 ", count: 4))"
+                        )
+                    }
+                    : [makePost(threadID: request.threadID, floor: 13, text: "固定原生详情第二页内容。")]
+                return TiebaPostPage(forum: forum, thread: thread, page: responsePage, posts: posts)
+            }
+
+            return TiebaPostPage(
+                forum: forum,
+                thread: thread,
+                page: page,
+                posts: [makePost(threadID: request.threadID, floor: 1, text: "固定原生详情内容。")]
             )
-            return TiebaPostPage(forum: forum, thread: thread, page: page, posts: [post])
+        }
+
+        private func makePost(threadID: Int64, floor: Int, text: String) -> TiebaPost {
+            TiebaPost(
+                id: threadID * 10 + Int64(floor), threadID: threadID, floor: floor, authorID: Int64(floor),
+                authorName: "本机用户", createdAt: nil, fragments: [.text(text)], commentCount: 0
+            )
         }
 
         func fetchForumInfo(_ request: TiebaForumInfoRequest) async throws -> TiebaForumInfo {

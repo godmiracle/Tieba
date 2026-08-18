@@ -2,6 +2,9 @@ import SwiftUI
 
 @MainActor
 struct NativeThreadDetailView: View {
+    private static let postPrefetchDistance: CGFloat = 600
+    private static let scrollToTopThreshold: CGFloat = 600
+
     @Environment(\.readingThemeStore) private var readingThemeStore
     @State private var model: NativeThreadDetailModel
     @Bindable private var library: LocalProfileLibraryModel
@@ -9,6 +12,7 @@ struct NativeThreadDetailView: View {
     private let favoritesModel: AuthenticatedFavoritesModel?
     private let accountGeneration: Int?
     @State private var favoriteError: String?
+    @State private var isShowingScrollToTop = false
 
     private var theme: ReadingTheme { readingThemeStore.theme }
 
@@ -53,7 +57,6 @@ struct NativeThreadDetailView: View {
                 .accessibilityLabel("正在加载帖子内容")
             case .loaded:
                 postList
-                    .accessibilityIdentifier("native-thread-detail")
             case .empty:
                 ContentUnavailableView(
                     "暂无可显示内容",
@@ -142,27 +145,95 @@ struct NativeThreadDetailView: View {
     }
 
     private var postList: some View {
-        List {
-            if let thread = model.thread, !thread.summary.isEmpty {
-                Section {
-                    Text(thread.summary)
-                        .font(.body)
-                        .foregroundStyle(theme.palette.secondaryText)
-                        .lineSpacing(4)
-                        .padding(.vertical, 4)
-                }
-            }
+        ScrollViewReader { proxy in
+            ZStack(alignment: .bottomTrailing) {
+                List {
+                    if let thread = model.thread, !thread.summary.isEmpty {
+                        Section {
+                            Text(thread.summary)
+                                .font(.body)
+                                .foregroundStyle(theme.palette.secondaryText)
+                                .lineSpacing(4)
+                                .padding(.vertical, 4)
+                        }
+                    }
 
-            Section {
-                ForEach(model.posts) { post in
-                    NativeThreadPostRow(post: post)
+                    Section {
+                        ForEach(model.posts) { post in
+                            NativeThreadPostRow(post: post)
+                                .id(post.id)
+                        }
+
+                        if model.isLoadingMore {
+                            ProgressView("正在加载更多楼层…")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 16)
+                                .accessibilityIdentifier("native-thread-load-more")
+                        } else if model.appendError != nil {
+                            Button("加载更多失败，点击重试") {
+                                Task { await model.loadMore() }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .accessibilityIdentifier("native-thread-load-more-retry")
+                        }
+                    }
+                }
+                .listStyle(.plain)
+                .readingListAppearance(theme)
+                .onScrollGeometryChange(for: ThreadDetailScrollState.self) { geometry in
+                    let contentOffset = geometry.contentOffset.y + geometry.contentInsets.top
+                    let visibleBottom = geometry.contentOffset.y + geometry.containerSize.height
+                    let contentBottom = geometry.contentSize.height - geometry.contentInsets.bottom
+                    let nearBottom = visibleBottom >= contentBottom - Self.postPrefetchDistance
+                    return ThreadDetailScrollState(
+                        hasScrolled: contentOffset > 0,
+                        nearBottom: nearBottom,
+                        showScrollToTop: contentOffset > Self.scrollToTopThreshold
+                    )
+                } action: { _, scrollState in
+                    isShowingScrollToTop = scrollState.showScrollToTop
+                    guard scrollState.hasScrolled, scrollState.nearBottom else { return }
+                    Task { await model.loadMore() }
+                }
+                .accessibilityIdentifier("native-thread-detail")
+
+                if isShowingScrollToTop,
+                   let firstPostID = model.posts.first?.id {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.35)) {
+                            proxy.scrollTo(firstPostID, anchor: .top)
+                        }
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.headline.weight(.semibold))
+                            .foregroundStyle(theme.palette.accent)
+                            .frame(width: 44, height: 44)
+                            .background(theme.palette.surface, in: Circle())
+                            .overlay {
+                                Circle()
+                                    .stroke(theme.palette.separator.opacity(0.8), lineWidth: 1)
+                            }
+                            .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("native-thread-scroll-to-top")
+                    .accessibilityLabel("回到顶部")
+                    .accessibilityHint("返回帖子内容顶部")
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 76)
+                    .transition(.scale.combined(with: .opacity))
                 }
             }
+            .animation(.easeInOut(duration: 0.2), value: isShowingScrollToTop)
         }
-        .listStyle(.plain)
-        .readingListAppearance(theme)
-        .accessibilityIdentifier("native-thread-content")
     }
+}
+
+private struct ThreadDetailScrollState: Equatable {
+    let hasScrolled: Bool
+    let nearBottom: Bool
+    let showScrollToTop: Bool
 }
 
 private struct NativeThreadPostRow: View {
@@ -211,5 +282,6 @@ private struct NativeThreadPostRow: View {
         }
         .padding(.vertical, 12)
         .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("native-thread-post-floor-\(post.floor)")
     }
 }

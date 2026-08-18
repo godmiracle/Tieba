@@ -1062,6 +1062,98 @@ struct TiebaReadOnlyServiceTests {
     }
 
     @Test
+    func nativeThreadDetailAppendsAdditionalPostPagesUntilTheServerEnds() async {
+        let summary = makeReadOnlyTestThread(id: 100)
+        let fixture = MockTiebaReadOnlyService.fixture()
+        let firstPage = TiebaPostPage(
+            forum: fixture.postPage.forum,
+            thread: fixture.postPage.thread,
+            page: TiebaPageInfo(
+                pageSize: 30,
+                currentPage: 1,
+                totalCount: 2,
+                totalPage: 2,
+                hasMore: true,
+                hasPrevious: false
+            ),
+            posts: fixture.postPage.posts
+        )
+        let secondPost = TiebaPost(
+            id: 201,
+            threadID: 100,
+            floor: 2,
+            authorID: 21,
+            authorName: "第二位作者",
+            createdAt: nil,
+            fragments: [.text("第二页正文")],
+            commentCount: 0
+        )
+        let secondPage = TiebaPostPage(
+            forum: fixture.postPage.forum,
+            thread: fixture.postPage.thread,
+            page: TiebaPageInfo(
+                pageSize: 30,
+                currentPage: 2,
+                totalCount: 2,
+                totalPage: 2,
+                hasMore: false,
+                hasPrevious: true
+            ),
+            posts: [secondPost]
+        )
+        let service = CountingDetailService(pages: [1: firstPage, 2: secondPage])
+        let model = NativeThreadDetailModel(thread: summary, service: service)
+
+        await model.loadIfNeeded()
+        #expect(model.hasMore)
+
+        await model.loadMore()
+
+        #expect(model.posts.map(\.id) == [fixture.postPage.posts[0].id, secondPost.id])
+        #expect(!model.hasMore)
+        #expect(service.requests.map(\.page) == [1, 2])
+    }
+
+    @Test
+    func nativeThreadDetailRefreshFailureKeepsExistingPaginationAvailable() async {
+        let summary = makeReadOnlyTestThread(id: 100)
+        let fixture = MockTiebaReadOnlyService.fixture()
+        let firstPage = TiebaPostPage(
+            forum: fixture.postPage.forum,
+            thread: fixture.postPage.thread,
+            page: TiebaPageInfo(pageSize: 30, currentPage: 1, totalCount: 2, totalPage: 2, hasMore: true, hasPrevious: false),
+            posts: fixture.postPage.posts
+        )
+        let secondPage = TiebaPostPage(
+            forum: fixture.postPage.forum,
+            thread: fixture.postPage.thread,
+            page: TiebaPageInfo(pageSize: 30, currentPage: 2, totalCount: 2, totalPage: 2, hasMore: false, hasPrevious: true),
+            posts: [TiebaPost(
+                id: 201,
+                threadID: 100,
+                floor: 2,
+                authorID: 21,
+                authorName: "第二位作者",
+                createdAt: nil,
+                fragments: [.text("第二页正文")],
+                commentCount: 0
+            )]
+        )
+        let service = CountingDetailService(pages: [1: firstPage, 2: secondPage])
+        let model = NativeThreadDetailModel(thread: summary, service: service)
+
+        await model.loadIfNeeded()
+        service.errorPages = [1]
+        await model.reload()
+
+        #expect(model.state == .loaded)
+        #expect(model.hasMore)
+        await model.loadMore()
+        #expect(model.posts.count == 2)
+        #expect(service.requests.map(\.page) == [1, 1, 2])
+    }
+
+    @Test
     func mobileRequestBuilderBuildsSignedForumAndSearchForms() throws {
         let builder = TiebaMobileReadOnlyRequestBuilder()
 
@@ -1634,19 +1726,29 @@ private extension MockTiebaReadOnlyService {
 
 @MainActor
 private final class CountingDetailService: TiebaReadOnlyServing {
-    private let page: TiebaPostPage
-    private var postRequests = 0
+    private let pages: [Int: TiebaPostPage]
+    private let fallbackPage: TiebaPostPage
+    private(set) var requests: [TiebaPostPageRequest] = []
+    var errorPages: Set<Int> = []
 
     init(page: TiebaPostPage) {
-        self.page = page
+        pages = [1: page]
+        fallbackPage = page
+    }
+
+    init(pages: [Int: TiebaPostPage]) {
+        precondition(!pages.isEmpty)
+        self.pages = pages
+        fallbackPage = pages[1] ?? pages.values.first!
     }
 
     func fetchPosts(_ request: TiebaPostPageRequest) async throws -> TiebaPostPage {
-        postRequests += 1
-        return page
+        requests.append(request)
+        if errorPages.contains(request.page) { throw TestError.offline }
+        return pages[request.page] ?? fallbackPage
     }
 
-    var postRequestCount: Int { postRequests }
+    var postRequestCount: Int { requests.count }
     func fetchForumInfo(_ request: TiebaForumInfoRequest) async throws -> TiebaForumInfo { throw TestError.offline }
     func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage { throw TestError.offline }
     func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage { throw TestError.offline }
