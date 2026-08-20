@@ -19,6 +19,12 @@ enum SearchMode: String, CaseIterable, Identifiable, Sendable {
 @MainActor
 @Observable
 final class SearchModel {
+    private struct PostsQuerySnapshot {
+        let forumName: String
+        let query: String
+        let requestToken: UUID
+    }
+
     var mode: SearchMode
     var forumName: String
     var query = ""
@@ -33,6 +39,7 @@ final class SearchModel {
 
     private let service: any TiebaReadOnlyServing
     private var requestToken = UUID()
+    private var postsQuerySnapshot: PostsQuerySnapshot?
 
     init(service: any TiebaReadOnlyServing, initialForumName: String? = nil) {
         self.service = service
@@ -66,6 +73,8 @@ final class SearchModel {
         currentPage = 0
         hasMore = false
         appendError = nil
+        isLoadingMore = false
+        postsQuerySnapshot = nil
         state = .loading
 
         switch mode {
@@ -79,6 +88,11 @@ final class SearchModel {
                 state = .failed("请输入贴吧名称。")
                 return
             }
+            postsQuerySnapshot = PostsQuerySnapshot(
+                forumName: normalizedForumName,
+                query: normalizedQuery,
+                requestToken: token
+            )
             await searchPosts(
                 forumName: normalizedForumName,
                 query: normalizedQuery,
@@ -102,19 +116,23 @@ final class SearchModel {
               state == .loaded,
               hasMore,
               !isLoadingMore,
-              !Self.normalized(forumName).isEmpty,
-              !Self.normalized(query).isEmpty else { return }
+              let snapshot = postsQuerySnapshot,
+              requestToken == snapshot.requestToken else { return }
 
-        let token = requestToken
+        let token = snapshot.requestToken
         let nextPage = max(currentPage, 1) + 1
         isLoadingMore = true
         appendError = nil
-        defer { isLoadingMore = false }
+        defer {
+            if requestToken == token {
+                isLoadingMore = false
+            }
+        }
 
         do {
             let page = try await service.search(.init(
-                forumName: Self.normalized(forumName),
-                query: Self.normalized(query),
+                forumName: snapshot.forumName,
+                query: snapshot.query,
                 page: nextPage,
                 pageSize: 30,
                 kind: .all,
@@ -135,9 +153,10 @@ final class SearchModel {
     func threadSummary(for result: TiebaSearchResult) -> ThreadSummary {
         let title = result.title.isEmpty ? result.text : result.title
         let summary = result.title.isEmpty ? "" : result.text
+        let submittedForumName = postsQuerySnapshot?.forumName ?? forumName
         return ThreadSummary(
             id: result.threadID,
-            forumName: result.forumName.isEmpty ? forumName : result.forumName,
+            forumName: result.forumName.isEmpty ? submittedForumName : result.forumName,
             title: title.isEmpty ? "未命名主题" : title,
             summary: summary,
             authorName: result.authorName.isEmpty ? "匿名用户" : result.authorName,
@@ -194,6 +213,7 @@ final class SearchModel {
         appendError = nil
         currentPage = 0
         hasMore = false
+        postsQuerySnapshot = nil
     }
 
     private static func normalized(_ value: String) -> String {
@@ -316,6 +336,7 @@ struct SearchView: View {
         .background(theme.palette.pageBackground.ignoresSafeArea())
         .navigationTitle("搜索")
         .navigationBarTitleDisplayMode(.inline)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("search-view")
         .task {
             focusedField = .query

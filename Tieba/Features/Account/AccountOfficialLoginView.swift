@@ -45,6 +45,7 @@ final class AccountOfficialLoginPresenter: NSObject, AccountLoginPresenting {
     var isPresented: Bool { activeConfiguration != nil }
 
     func present(configuration: VerifiedAccountLoginConfiguration) async -> AccountLoginPresentationResult {
+        guard activeConfiguration == nil, continuation == nil else { return .cancelled }
         invalidateCookieCollection()
         sessionToken = AccountLoginSessionToken()
         activeConfiguration = configuration
@@ -96,6 +97,7 @@ final class AccountOfficialLoginPresenter: NSObject, AccountLoginPresenting {
     func reportPageFailure(url: URL?) {
         blockedNavigationHost = url?.host?.lowercased() ?? "未知主机"
         blockedNavigationReason = "页面加载失败"
+        finish(.navigationFailed)
     }
 
     private func complete(with materials: [String: String], sourceDomains: [String: String], token: AccountLoginSessionToken) {
@@ -122,6 +124,8 @@ final class AccountOfficialLoginPresenter: NSObject, AccountLoginPresenting {
     /// Candidate validation completes the same presentation without requiring an extra user cancellation.
     func finish(_ result: AccountLoginPresentationResult) {
         invalidateCookieCollection()
+        observedCookieStore?.remove(self)
+        observedCookieStore = nil
         activeConfiguration = nil
         let continuation = continuation
         self.continuation = nil
@@ -263,7 +267,10 @@ private struct AccountOfficialLoginWebView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(presenter: presenter, configuration: configuration) }
     func makeUIView(context: Context) -> WKWebView {
-        guard let webView = presenter.makeWebView() else { return WKWebView() }
+        guard let webView = presenter.makeWebView() else {
+            presenter.finish(.navigationFailed)
+            return WKWebView()
+        }
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.load(URLRequest(url: configuration.officialStartURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30))

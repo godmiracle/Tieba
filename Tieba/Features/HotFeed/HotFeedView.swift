@@ -194,6 +194,17 @@ struct HotFeedView: View {
             ScrollViewReader { proxy in
                 ZStack(alignment: .bottomTrailing) {
                     List {
+                        if let refreshError = recommendedPostFeed.refreshError {
+                            Section {
+                                FeedRefreshFailureView(
+                                    message: refreshError,
+                                    isRetrying: recommendedPostFeed.isRefreshing,
+                                    onRetry: { Task { await recommendedPostFeed.retry() } },
+                                    accessibilityID: "recommended-refresh-error"
+                                )
+                            }
+                        }
+
                         Section("推荐帖子") {
                             ForEach(recommendedPostFeed.threads) { thread in
                                 NavigationLink(value: thread) { ThreadRow(thread: thread) }
@@ -279,6 +290,17 @@ struct HotFeedView: View {
 
     private var feedList: some View {
         List {
+            if let refreshError = model.refreshError {
+                Section {
+                    FeedRefreshFailureView(
+                        message: refreshError,
+                        isRetrying: model.isRefreshing,
+                        onRetry: { Task { await model.retry() } },
+                        accessibilityID: "hot-feed-refresh-error"
+                    )
+                }
+            }
+
             if !model.topics.isEmpty {
                 Section {
                     TopicStrip(
@@ -336,6 +358,31 @@ struct HotFeedView: View {
             return "刷新中"
         }
         return model.lastRefreshSucceeded == true ? "刷新成功" : "可刷新"
+    }
+}
+
+private struct FeedRefreshFailureView: View {
+    let message: String
+    let isRetrying: Bool
+    let onRetry: () -> Void
+    let accessibilityID: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("刷新失败", systemImage: "exclamationmark.triangle")
+                .font(.subheadline.weight(.semibold))
+
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+            Button(isRetrying ? "正在重试…" : "重试", action: onRetry)
+                .buttonStyle(.bordered)
+                .disabled(isRetrying)
+                .accessibilityIdentifier("\(accessibilityID)-retry")
+        }
+        .padding(.vertical, 4)
+        .accessibilityIdentifier(accessibilityID)
     }
 }
 

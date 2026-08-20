@@ -59,7 +59,7 @@ struct ForumThreadsView: View {
                     Button("刷新", systemImage: "arrow.clockwise") {
                         Task { await model.reload() }
                     }
-                    .disabled(model.state == .loading)
+                    .disabled(model.state == .loading || model.isRefreshing)
                 }
             }
             .refreshable { await model.reload() }
@@ -83,20 +83,32 @@ struct ForumThreadsView: View {
         case .empty:
             ContentUnavailableView("暂无帖子", systemImage: "text.page", description: Text("稍后再试。"))
         default:
-            List(model.threads) { thread in
-                NavigationLink {
-                    NativeThreadDetailView(
-                        thread: thread,
-                        library: library,
-                        service: detailService,
-                        loginModel: loginModel,
-                        favoritesModel: favoritesModel,
-                        accountGeneration: accountGeneration
-                    )
-                } label: {
-                    ForumThreadRow(thread: thread)
+            List {
+                if let refreshError = model.refreshError {
+                    Section {
+                        ForumThreadsRefreshFailureView(
+                            message: refreshError,
+                            isRetrying: model.isRefreshing,
+                            onRetry: { Task { await model.reload() } }
+                        )
+                    }
                 }
-                .accessibilityIdentifier("forum-thread-row-\(thread.id)")
+
+                ForEach(model.threads) { thread in
+                    NavigationLink {
+                        NativeThreadDetailView(
+                            thread: thread,
+                            library: library,
+                            service: detailService,
+                            loginModel: loginModel,
+                            favoritesModel: favoritesModel,
+                            accountGeneration: accountGeneration
+                        )
+                    } label: {
+                        ForumThreadRow(thread: thread)
+                    }
+                    .accessibilityIdentifier("forum-thread-row-\(thread.id)")
+                }
             }
             .listStyle(.plain)
             .readingListAppearance(theme)
@@ -112,6 +124,9 @@ final class ForumThreadsModel {
     private let forumName: String
     private let service: any TiebaReadOnlyServing
     private var hasLoaded = false
+    private var requestGeneration = 0
+    private(set) var isRefreshing = false
+    private(set) var refreshError: String?
 
     init(forumName: String, service: any TiebaReadOnlyServing = URLSessionTiebaReadOnlyClient()) {
         self.forumName = forumName
@@ -125,9 +140,19 @@ final class ForumThreadsModel {
     }
 
     func reload() async {
+        guard !isRefreshing else { return }
+        requestGeneration &+= 1
+        let generation = requestGeneration
+        isRefreshing = true
+        defer {
+            if requestGeneration == generation {
+                isRefreshing = false
+            }
+        }
         state = threads.isEmpty ? .loading : .loaded
         do {
             let result = try await service.fetchThreads(.init(forumName: forumName, page: 1, pageSize: 30))
+            guard requestGeneration == generation else { return }
             threads = result.threads.map { thread in
                 ThreadSummary(
                     id: thread.id,
@@ -143,11 +168,38 @@ final class ForumThreadsModel {
                 )
             }
             state = threads.isEmpty ? .empty : .loaded
+            refreshError = nil
         } catch {
+            guard requestGeneration == generation else { return }
             if threads.isEmpty {
-                state = .failed((error as? LocalizedError)?.errorDescription ?? "帖子加载失败，请稍后重试。")
+                let message = (error as? LocalizedError)?.errorDescription ?? "帖子加载失败，请稍后重试。"
+                state = .failed(message)
+            } else {
+                refreshError = (error as? LocalizedError)?.errorDescription ?? "刷新帖子失败，请稍后重试。"
+                state = .loaded
             }
         }
+    }
+}
+
+private struct ForumThreadsRefreshFailureView: View {
+    let message: String
+    let isRetrying: Bool
+    let onRetry: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("刷新失败", systemImage: "exclamationmark.triangle")
+                .font(.subheadline.weight(.semibold))
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Button(isRetrying ? "正在重试…" : "重试", action: onRetry)
+                .buttonStyle(.bordered)
+                .disabled(isRetrying)
+        }
+        .padding(.vertical, 4)
+        .accessibilityIdentifier("forum-threads-refresh-error")
     }
 }
 

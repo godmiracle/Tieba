@@ -363,6 +363,36 @@ struct AccountOfficialLoginPresenterTests {
     }
 
     @Test
+    func duplicatePresentationDoesNotReplaceTheActiveContinuation() async {
+        let presenter = AccountOfficialLoginPresenter(websiteDataStoreProvider: CountingWebsiteDataStoreProvider())
+        let configuration = VerifiedAccountLoginConfiguration(
+            officialStartURL: URL(string: "https://login.fixture.invalid")!,
+            allowedHTTPSHosts: ["login.fixture.invalid"],
+            allowedCookieNames: ["fixture"]
+        )!
+
+        let first = Task { await presenter.present(configuration: configuration) }
+        while !presenter.isPresented { await Task.yield() }
+
+        let second = Task { await presenter.present(configuration: configuration) }
+        let secondResult = await second.value
+        guard case .cancelled = secondResult else {
+            Issue.record("重复展示不应覆盖已有登录 continuation")
+            presenter.cancel()
+            _ = await first.value
+            return
+        }
+        #expect(presenter.isPresented)
+
+        presenter.cancel()
+        let firstResult = await first.value
+        guard case .cancelled = firstResult else {
+            Issue.record("原始登录流程应仍由取消安全结束")
+            return
+        }
+    }
+
+    @Test
     func presenterReusesInjectedStoreAcrossCancelledPresentationsWithoutNetwork() async {
         let provider = CountingWebsiteDataStoreProvider()
         let presenter = AccountOfficialLoginPresenter(websiteDataStoreProvider: provider)
@@ -940,6 +970,17 @@ struct AuthenticatedAccountDecoderTests {
         #expect(mentionPage.messages[0].senderName == "提及者")
         #expect(mentionPage.messages[0].threadTitle == "被提到的主题")
         #expect(mentionPage.messages[0].threadSummary?.id == 789)
+    }
+
+    @Test
+    func messageWithoutExplicitIDHasTheSameFallbackIDAcrossPages() throws {
+        let data = Data(#"{"error_code":0,"data":{"has_more":0,"reply_list":[{"thread_id":"123","post_id":"456","fname":"测试吧","title":"测试主题","content":"回复内容","replyer":{"name_show":"回复者"},"time":"1700000000"}]}}"#.utf8)
+        let first = try URLSessionAuthenticatedTiebaClient.decodeMessages(from: data, kind: .replies, page: 1, pageSize: 30)
+        let second = try URLSessionAuthenticatedTiebaClient.decodeMessages(from: data, kind: .replies, page: 2, pageSize: 30)
+
+        #expect(first.messages.count == 1)
+        #expect(second.messages.count == 1)
+        #expect(first.messages[0].id == second.messages[0].id)
     }
 }
 

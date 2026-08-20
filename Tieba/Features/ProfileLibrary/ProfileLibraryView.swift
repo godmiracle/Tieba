@@ -84,6 +84,17 @@ struct ProfileLibraryView: View {
                     .accessibilityIdentifier("profile-reading-theme-picker")
                 }
 
+                Section("关于") {
+                    HStack {
+                        Label("版本", systemImage: "info.circle")
+                        Spacer()
+                        Text(AppVersionInfo().displayValue)
+                            .font(.subheadline)
+                            .foregroundStyle(theme.palette.secondaryText)
+                            .accessibilityIdentifier("profile-app-version")
+                    }
+                }
+
                 if loginModel.state == .authenticated {
                     Section("账户") {
                         Button("退出登录", role: .destructive) {

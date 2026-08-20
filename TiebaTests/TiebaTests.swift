@@ -5,6 +5,23 @@ import WebKit
 @testable import Tieba
 
 @Suite
+struct AppVersionInfoTests {
+    @Test
+    func formatsMarketingVersionAndBuildNumber() {
+        let info = AppVersionInfo(marketingVersion: "1.2.3", buildNumber: "42")
+
+        #expect(info.displayValue == "1.2.3 (42)")
+    }
+
+    @Test
+    func fallsBackToMarketingVersionWhenBuildNumberIsUnavailable() {
+        let info = AppVersionInfo(marketingVersion: "1.2.3", buildNumber: "")
+
+        #expect(info.displayValue == "1.2.3")
+    }
+}
+
+@Suite
 struct ReadingThemeStoreTests {
     @Test
     func defaultsToLightWhenPreferenceIsMissing() {
@@ -113,6 +130,30 @@ struct LocalProfileLibraryTests {
         let library = LocalProfileLibraryModel(store: UserDefaultsLocalProfileLibraryStore(defaults: defaults))
 
         #expect(library.browsingRecords.isEmpty)
+    }
+
+    @Test
+    func threadSnapshotPreservesForumIDAndReadsLegacyPayloadWithoutIt() throws {
+        let thread = ThreadSummary(
+            id: 42,
+            forumName: "swift",
+            forumID: 99,
+            title: "主题",
+            summary: "摘要",
+            authorName: "作者",
+            avatarURL: nil,
+            replyCount: 1,
+            agreeCount: 2,
+            createdAt: Date(timeIntervalSince1970: 0)
+        )
+        let snapshot = LocalThreadSnapshot(thread: thread)
+
+        #expect(snapshot.forumID == 99)
+        #expect(snapshot.threadSummary.forumID == 99)
+
+        let legacy = Data(#"{"id":42,"forumName":"swift","title":"主题","summary":"摘要","authorName":"作者","avatarURL":null,"replyCount":1,"agreeCount":2,"createdAt":0}"#.utf8)
+        let decoded = try JSONDecoder().decode(LocalThreadSnapshot.self, from: legacy)
+        #expect(decoded.forumID == nil)
     }
 
     @Test
@@ -313,6 +354,7 @@ struct RecommendedPostFeedModelTests {
         service.resume(page: 2)
         await append.value
         #expect(model.threads.map(\.id) == [3])
+        #expect(!model.isLoadingMore)
     }
 
     @Test
@@ -414,6 +456,7 @@ struct HotFeedModelTests {
 
         #expect(model.state == .loaded)
         #expect(model.threads == [thread])
+        #expect(model.refreshError != nil)
     }
 
     @Test
@@ -1646,6 +1689,7 @@ struct SearchModelTests {
         #expect(model.forum == nil)
         #expect(model.results.isEmpty)
     }
+
 }
 
 private extension MockTiebaReadOnlyService {

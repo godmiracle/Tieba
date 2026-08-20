@@ -31,6 +31,7 @@
 - 查看账户收藏。
 - 查看本机浏览记录并清空记录。
 - 切换跟随系统、护眼浅色和深色阅读主题。
+- 查看当前应用版本号和 Build 号。
 - 在“账户”区域退出登录。
 
 ### 账户登录
@@ -120,6 +121,22 @@ xcrun devicectl device process launch \
   --device "${DEVICE_UDID}" \
   com.godmiracle.Tieba
 ```
+
+### 版本管理
+
+- 新功能：递增次版本号，例如 `1.0 (1)` → `1.1 (2)`。
+- 普通修复：递增修订版本号，例如 `1.1 (2)` → `1.1.1 (3)`。
+- 仅重新构建：只递增 Build 号，例如 `1.1 (2)` → `1.1 (3)`。
+
+使用脚本更新工程中的 App、单元测试和 UI 测试版本配置：
+
+```bash
+./scripts/bump_version.sh feature
+./scripts/bump_version.sh fix
+./scripts/bump_version.sh build
+```
+
+执行前可追加 `--dry-run` 预览结果。应用内“我的 → 关于”会自动读取并显示最新版本号和 Build 号。
 
 ## 测试
 

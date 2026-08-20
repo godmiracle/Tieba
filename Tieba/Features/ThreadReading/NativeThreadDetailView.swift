@@ -116,7 +116,13 @@ struct NativeThreadDetailView: View {
                 Button("刷新", systemImage: "arrow.clockwise") {
                     Task { await model.reload() }
                 }
-                .disabled(model.state == .loading)
+                .disabled(model.isRefreshing)
+                .overlay {
+                    if model.isRefreshing {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                }
                 .accessibilityIdentifier("reload-native-thread")
             }
         }
@@ -148,6 +154,30 @@ struct NativeThreadDetailView: View {
         ScrollViewReader { proxy in
             ZStack(alignment: .bottomTrailing) {
                 List {
+                    if let refreshError = model.refreshError {
+                        Section {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(refreshError)
+                                    .font(.subheadline)
+                                    .foregroundStyle(theme.palette.secondaryText)
+                                Button("重试刷新") {
+                                    Task { await model.reload() }
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(model.isRefreshing)
+                                .overlay {
+                                    if model.isRefreshing {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                    }
+                                }
+                                .accessibilityIdentifier("reload-native-thread-retry")
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 8)
+                        }
+                    }
+
                     if let thread = model.thread, !thread.summary.isEmpty {
                         Section {
                             Text(thread.summary)

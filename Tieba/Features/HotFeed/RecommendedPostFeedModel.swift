@@ -9,6 +9,7 @@ final class RecommendedPostFeedModel {
     private(set) var isRefreshing = false
     private(set) var isLoadingMore = false
     private(set) var appendError: String?
+    private(set) var refreshError: String?
     private(set) var hasMore = true
 
     private let service: any TiebaReadOnlyServing
@@ -36,12 +37,14 @@ final class RecommendedPostFeedModel {
         }
         if threads.isEmpty, case .failed = state {
             try? await Task.sleep(nanoseconds: Self.initialRetryDelayNanoseconds)
-            guard !Task.isCancelled else {
+            guard !Task.isCancelled, requestGeneration == generation else {
                 loaded = false
                 return
             }
-            await replaceFirstPage(refreshing: false, generation: requestGeneration)
+            await replaceFirstPage(refreshing: false, generation: generation)
         }
+
+        guard requestGeneration == generation else { return }
 
         // Cancellation leaves the model idle so a subsequent SwiftUI task can
         // start again; completed failures/empty responses are considered an
@@ -52,11 +55,14 @@ final class RecommendedPostFeedModel {
     func refresh() async {
         guard !isRefreshing else { return }
         requestGeneration &+= 1
+        isLoadingMore = false
         await replaceFirstPage(refreshing: true, generation: requestGeneration)
     }
 
     func retry() async {
-        if threads.isEmpty {
+        if refreshError != nil, !threads.isEmpty {
+            await refresh()
+        } else if threads.isEmpty {
             await replaceFirstPage(refreshing: false, generation: requestGeneration)
         } else {
             appendError = nil
@@ -69,7 +75,11 @@ final class RecommendedPostFeedModel {
         let generation = requestGeneration
         isLoadingMore = true
         appendError = nil
-        defer { isLoadingMore = false }
+        defer {
+            if requestGeneration == generation {
+                isLoadingMore = false
+            }
+        }
         var nextPage = max(2, currentPage + 1)
         var duplicatePagesSkipped = 0
         while true {
@@ -94,6 +104,7 @@ final class RecommendedPostFeedModel {
     }
 
     private func replaceFirstPage(refreshing: Bool, generation: Int) async {
+        guard requestGeneration == generation else { return }
         if refreshing {
             guard !isRefreshing else { return }
             isRefreshing = true
@@ -118,6 +129,7 @@ final class RecommendedPostFeedModel {
             hasMore = page.hasMore && !unique.isEmpty
             state = unique.isEmpty ? .empty : .loaded
             loaded = true
+            refreshError = nil
         } catch {
             guard requestGeneration == generation else { return }
             if Task.isCancelled || (error as? URLError)?.code == .cancelled {
@@ -127,6 +139,7 @@ final class RecommendedPostFeedModel {
                 }
                 return
             }
+            refreshError = Self.message(for: error)
             if threads.isEmpty { state = .failed(Self.message(for: error)) }
         }
     }

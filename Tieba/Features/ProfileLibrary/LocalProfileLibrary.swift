@@ -3,6 +3,7 @@ import Observation
 
 struct LocalThreadSnapshot: Codable, Hashable, Sendable {
     let id: Int64
+    let forumID: Int64?
     let forumName: String
     let title: String
     let summary: String
@@ -14,6 +15,7 @@ struct LocalThreadSnapshot: Codable, Hashable, Sendable {
 
     init(thread: ThreadSummary) {
         id = thread.id
+        forumID = thread.forumID
         forumName = thread.forumName
         title = thread.title
         summary = thread.summary
@@ -26,7 +28,7 @@ struct LocalThreadSnapshot: Codable, Hashable, Sendable {
 
     var threadSummary: ThreadSummary {
         ThreadSummary(
-            id: id, forumName: forumName, title: title, summary: summary,
+            id: id, forumName: forumName, forumID: forumID, title: title, summary: summary,
             authorName: authorName, avatarURL: avatarURL, replyCount: replyCount,
             agreeCount: agreeCount, createdAt: createdAt
         )

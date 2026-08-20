@@ -222,8 +222,8 @@ struct URLSessionAuthenticatedTiebaClient: AuthenticatedTiebaServing {
             throw AuthenticatedTiebaClientError.invalidResponse
         }
 
-        let messages = rawMessages.enumerated().compactMap { index, raw in
-            decodeMessage(raw, kind: kind, page: page, index: index)
+        let messages = rawMessages.compactMap { raw in
+            decodeMessage(raw, kind: kind)
         }
         let pageInfo = dictionary(payload["page"])
         let hasMore = bool(payload["has_more"])
@@ -237,7 +237,7 @@ struct URLSessionAuthenticatedTiebaClient: AuthenticatedTiebaServing {
         return .init(page: page, messages: messages, hasMore: hasMore)
     }
 
-    private static func decodeMessage(_ raw: Any, kind: AuthenticatedMessageKind, page: Int, index: Int) -> AuthenticatedMessage? {
+    private static func decodeMessage(_ raw: Any, kind: AuthenticatedMessageKind) -> AuthenticatedMessage? {
         guard let info = dictionary(raw) else { return nil }
 
         let threadInfo = dictionary(info["thread_info"]) ?? dictionary(info["threadInfo"])
@@ -289,12 +289,14 @@ struct URLSessionAuthenticatedTiebaClient: AuthenticatedTiebaServing {
             ?? string(info["message_id"])
             ?? string(info["msg_id"])
         let identity = [
-            explicitID,
+            kind.rawValue,
             threadID.map(String.init),
             postID.map(String.init),
+            forumID.map(String.init),
             string(info["time"]),
             senderName,
-            content
+            content,
+            quotedContent
         ].compactMap { value -> String? in
             guard let value, !value.isEmpty else { return nil }
             return value
@@ -302,7 +304,7 @@ struct URLSessionAuthenticatedTiebaClient: AuthenticatedTiebaServing {
         guard !identity.isEmpty else { return nil }
 
         return .init(
-            id: explicitID ?? "\(kind.rawValue)-\(page)-\(index)-\(identity.joined(separator: "-"))",
+            id: explicitID ?? "\(kind.rawValue)-\(stableHash(identity.joined(separator: "\u{1F}")))",
             senderName: senderName,
             senderAvatarURL: secureURL(string(sender?["portrait"]) ?? string(sender?["user_portrait"]) ?? string(sender?["avatar"])),
             content: content,
@@ -315,6 +317,15 @@ struct URLSessionAuthenticatedTiebaClient: AuthenticatedTiebaServing {
             createdAt: createdAt,
             isComment: bool(info["is_floor"]) ?? bool(info["isFloor"]) ?? false
         )
+    }
+
+    private static func stableHash(_ value: String) -> String {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in value.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        return String(hash, radix: 16)
     }
 
     private func requestContext() async throws -> AuthenticatedAccountRequestContext {

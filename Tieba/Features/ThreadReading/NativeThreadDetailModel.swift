@@ -17,7 +17,9 @@ final class NativeThreadDetailModel {
     private(set) var state: NativeThreadDetailLoadState = .idle
     private(set) var hasMore = false
     private(set) var isLoadingMore = false
+    private(set) var isRefreshing = false
     private(set) var appendError: String?
+    private(set) var refreshError: String?
 
     private let threadSummary: ThreadSummary
     private let service: any TiebaReadOnlyServing
@@ -66,15 +68,22 @@ final class NativeThreadDetailModel {
     }
 
     func reload() async {
+        guard !isRefreshing else { return }
         let previousPage = currentPage
         let previousHasMore = hasMore
         requestGeneration &+= 1
         let generation = requestGeneration
+        isRefreshing = true
         currentPage = 0
         hasMore = false
         isLoadingMore = false
         appendError = nil
-        state = .loading
+        state = posts.isEmpty ? .loading : .loaded
+        defer {
+            if generation == requestGeneration {
+                isRefreshing = false
+            }
+        }
         do {
             let page = try await service.fetchPosts(.init(
                 threadID: threadSummary.id,
@@ -83,6 +92,7 @@ final class NativeThreadDetailModel {
                 onlyThreadAuthor: false
             ))
             guard generation == requestGeneration else { return }
+            refreshError = nil
             thread = page.thread
             posts = Self.uniqueSortedPosts(page.posts)
             currentPage = Self.resolvedPage(in: page, requestedPage: 1)
@@ -100,6 +110,7 @@ final class NativeThreadDetailModel {
                 currentPage = previousPage
                 hasMore = previousHasMore
                 state = .loaded
+                refreshError = Self.message(for: error)
             }
         }
     }

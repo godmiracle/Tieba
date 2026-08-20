@@ -147,6 +147,7 @@ final class AccountLoginModel: AccountSessionAccessing {
     private(set) var currentIdentity: AuthenticatedAccountIdentity?
     private(set) var sessionGeneration = 0
     private var isInvalidatingSession = false
+    private var isStartingLogin = false
     private var hasAttemptedInitialRestore = false
     private let configuration: VerifiedAccountLoginConfiguration?
     private let presenter: any AccountLoginPresenting
@@ -163,6 +164,9 @@ final class AccountLoginModel: AccountSessionAccessing {
     }
 
     func startLogin() async {
+        guard !isStartingLogin else { return }
+        isStartingLogin = true
+        defer { isStartingLogin = false }
         guard let configuration else { state = .unavailable; return }
         state = .presenting
         switch await presenter.present(configuration: configuration) {
