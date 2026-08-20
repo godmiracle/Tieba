@@ -49,6 +49,47 @@ struct TiebaReadOnlyResponseDecoder {
         return TiebaSearchPage(page: envelope.page.domainModel, results: envelope.postList.map(\.domainModel))
     }
 
+    func decodeForumSearchPage(from data: Data, requestedPage: Int) throws -> TiebaForumSearchPage {
+        let envelope = try jsonDecoder.decode(OfficialSearchEnvelope<ForumSearchPayload>.self, from: data)
+        try envelope.throwIfNeeded()
+        guard let payload = envelope.data else { throw TiebaReadOnlyClientError.invalidResponse }
+
+        let exactMatch = payload.exactMatch?.domainModel(isExactMatch: true)
+        let relatedForums = payload.fuzzyMatch.compactMap { $0.domainModel(isExactMatch: false) }
+        let currentPage = max(payload.page, requestedPage)
+        return TiebaForumSearchPage(
+            exactMatch: exactMatch,
+            relatedForums: relatedForums,
+            page: TiebaPageInfo(
+                pageSize: relatedForums.count + (exactMatch == nil ? 0 : 1),
+                currentPage: currentPage,
+                totalCount: 0,
+                totalPage: payload.hasMore ? currentPage + 1 : currentPage,
+                hasMore: payload.hasMore,
+                hasPrevious: currentPage > 1
+            )
+        )
+    }
+
+    func decodeThreadSearchPage(from data: Data, requestedPage: Int) throws -> TiebaThreadSearchPage {
+        let envelope = try jsonDecoder.decode(OfficialSearchEnvelope<ThreadSearchPayload>.self, from: data)
+        try envelope.throwIfNeeded()
+        guard let payload = envelope.data else { throw TiebaReadOnlyClientError.invalidResponse }
+
+        let currentPage = max(payload.currentPage, requestedPage)
+        return TiebaThreadSearchPage(
+            page: TiebaPageInfo(
+                pageSize: payload.postList.count,
+                currentPage: currentPage,
+                totalCount: 0,
+                totalPage: payload.hasMore ? currentPage + 1 : currentPage,
+                hasMore: payload.hasMore,
+                hasPrevious: currentPage > 1
+            ),
+            results: payload.postList.map(\.domainModel)
+        )
+    }
+
     func decodeForumRecommendations(from data: Data) throws -> [TiebaRecommendedForum] {
         try TiebaRecommendationResponseDecoder().decode(from: data)
     }
@@ -256,6 +297,188 @@ private struct ForumInfoEnvelope: Decodable {
                 hasManagers: managers != nil
             )
         }
+    }
+}
+
+private struct OfficialSearchEnvelope<Payload: Decodable>: Decodable {
+    let statusCode: Int
+    let message: String
+    let data: Payload?
+
+    enum CodingKeys: String, CodingKey {
+        case statusCode = "no"
+        case message = "error"
+        case data
+    }
+
+    init(from decoder: Swift.Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        statusCode = container.compatibleInteger(forKey: .statusCode) ?? 0
+        message = container.compatibleString(forKey: .message) ?? ""
+        data = try container.decodeIfPresent(Payload.self, forKey: .data)
+    }
+
+    func throwIfNeeded() throws {
+        guard statusCode == 0 else {
+            throw TiebaReadOnlyClientError.server(code: Int32(statusCode), message: message)
+        }
+    }
+}
+
+private struct ForumSearchPayload: Decodable {
+    let page: Int
+    let hasMore: Bool
+    let exactMatch: ForumSearchItemPayload?
+    let fuzzyMatch: [ForumSearchItemPayload]
+
+    enum CodingKeys: String, CodingKey {
+        case page = "pn"
+        case hasMore = "has_more"
+        case exactMatch
+        case fuzzyMatch
+    }
+
+    init(from decoder: Swift.Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        page = container.compatibleInteger(forKey: .page) ?? 1
+        hasMore = (container.compatibleInteger(forKey: .hasMore) ?? 0) != 0
+        exactMatch = try container.decodeIfPresent(ForumSearchItemPayload.self, forKey: .exactMatch)
+        fuzzyMatch = try container.decodeIfPresent([ForumSearchItemPayload].self, forKey: .fuzzyMatch) ?? []
+    }
+}
+
+private struct ForumSearchItemPayload: Decodable {
+    let id: Int64
+    let name: String
+    let avatar: String
+    let slogan: String
+    let memberCount: Int
+    let postCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id = "forum_id"
+        case name = "forum_name"
+        case displayName = "forum_name_show"
+        case avatar
+        case slogan
+        case intro
+        case memberCount = "concern_num_ori"
+        case postCount = "post_num_ori"
+    }
+
+    init(from decoder: Swift.Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = container.compatibleInteger64(forKey: .id) ?? 0
+        name = container.compatibleString(forKey: .displayName)
+            ?? container.compatibleString(forKey: .name)
+            ?? ""
+        avatar = container.compatibleString(forKey: .avatar) ?? ""
+        slogan = container.compatibleString(forKey: .slogan)
+            ?? container.compatibleString(forKey: .intro)
+            ?? ""
+        memberCount = container.compatibleInteger(forKey: .memberCount) ?? 0
+        postCount = container.compatibleInteger(forKey: .postCount) ?? 0
+    }
+
+    func domainModel(isExactMatch: Bool) -> TiebaForumSearchResult? {
+        guard id > 0, !name.isEmpty else { return nil }
+        return TiebaForumSearchResult(
+            id: id,
+            name: name,
+            avatarURL: URL(string: avatar),
+            slogan: slogan,
+            memberCount: memberCount,
+            postCount: postCount,
+            isExactMatch: isExactMatch
+        )
+    }
+}
+
+private struct ThreadSearchPayload: Decodable {
+    let currentPage: Int
+    let hasMore: Bool
+    let postList: [ThreadSearchItemPayload]
+
+    enum CodingKeys: String, CodingKey {
+        case currentPage = "current_page"
+        case hasMore = "has_more"
+        case postList = "post_list"
+    }
+
+    init(from decoder: Swift.Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        currentPage = container.compatibleInteger(forKey: .currentPage) ?? 1
+        hasMore = (container.compatibleInteger(forKey: .hasMore) ?? 0) != 0
+        postList = try container.decodeIfPresent([ThreadSearchItemPayload].self, forKey: .postList) ?? []
+    }
+}
+
+private struct ThreadSearchItemPayload: Decodable {
+    let threadID: Int64
+    let postID: Int64
+    let forumID: Int64?
+    let forumName: String
+    let title: String
+    let content: String
+    let authorName: String
+    let time: TimeInterval?
+
+    enum CodingKeys: String, CodingKey {
+        case threadID = "tid"
+        case postID = "pid"
+        case forumID = "forum_id"
+        case forumName = "forum_name"
+        case title
+        case content
+        case user
+        case author
+        case time
+        case createTime = "create_time"
+    }
+
+    init(from decoder: Swift.Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        threadID = container.compatibleInteger64(forKey: .threadID) ?? 0
+        postID = container.compatibleInteger64(forKey: .postID) ?? 0
+        forumID = container.compatibleInteger64(forKey: .forumID)
+        forumName = container.compatibleString(forKey: .forumName) ?? ""
+        title = container.compatibleString(forKey: .title) ?? ""
+        content = container.compatibleString(forKey: .content) ?? ""
+
+        let user = try? container.decode(ThreadSearchUserPayload.self, forKey: .user)
+        let author = try? container.decode(ThreadSearchUserPayload.self, forKey: .author)
+        authorName = user?.name ?? author?.name ?? ""
+        time = container.compatibleTimeInterval(forKey: .time)
+            ?? container.compatibleTimeInterval(forKey: .createTime)
+    }
+
+    var domainModel: TiebaThreadSearchResult {
+        TiebaThreadSearchResult(
+            threadID: threadID,
+            postID: postID,
+            forumID: forumID,
+            forumName: forumName,
+            title: title,
+            text: content,
+            authorName: authorName,
+            createdAt: time.map(Date.init(timeIntervalSince1970:))
+        )
+    }
+}
+
+private struct ThreadSearchUserPayload: Decodable {
+    let name: String
+
+    enum CodingKeys: String, CodingKey {
+        case name = "name_show"
+        case username = "name"
+    }
+
+    init(from decoder: Swift.Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = container.compatibleString(forKey: .name)
+            ?? container.compatibleString(forKey: .username)
+            ?? ""
     }
 }
 

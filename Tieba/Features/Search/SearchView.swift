@@ -3,14 +3,16 @@ import Observation
 import SwiftUI
 
 enum SearchMode: String, CaseIterable, Identifiable, Sendable {
-    case forum
+    case all
+    case forums
     case posts
 
     var id: Self { self }
 
     var title: String {
         switch self {
-        case .forum: "贴吧"
+        case .all: "综合"
+        case .forums: "贴吧"
         case .posts: "帖子"
         }
     }
@@ -19,18 +21,28 @@ enum SearchMode: String, CaseIterable, Identifiable, Sendable {
 @MainActor
 @Observable
 final class SearchModel {
-    private struct PostsQuerySnapshot {
-        let forumName: String
+    private struct QuerySnapshot {
+        let mode: SearchMode
+        let forumName: String?
         let query: String
         let requestToken: UUID
+    }
+
+    private enum SectionResult<Payload> {
+        case success(Payload)
+        case failure(String)
     }
 
     var mode: SearchMode
     var forumName: String
     var query = ""
 
-    private(set) var forum: TiebaForumInfo?
-    private(set) var results: [TiebaSearchResult] = []
+    private(set) var submittedQuery = ""
+    private(set) var exactForum: TiebaForumSearchResult?
+    private(set) var relatedForums: [TiebaForumSearchResult] = []
+    private(set) var results: [TiebaThreadSearchResult] = []
+    private(set) var forumState: FeedLoadState = .idle
+    private(set) var postsState: FeedLoadState = .idle
     private(set) var state: FeedLoadState = .idle
     private(set) var isLoadingMore = false
     private(set) var appendError: String?
@@ -39,21 +51,17 @@ final class SearchModel {
 
     private let service: any TiebaReadOnlyServing
     private var requestToken = UUID()
-    private var postsQuerySnapshot: PostsQuerySnapshot?
+    private var querySnapshot: QuerySnapshot?
 
     init(service: any TiebaReadOnlyServing, initialForumName: String? = nil) {
         self.service = service
         let normalizedForumName = Self.normalized(initialForumName ?? "")
         self.forumName = normalizedForumName
-        self.mode = normalizedForumName.isEmpty ? .forum : .posts
+        self.mode = normalizedForumName.isEmpty ? .all : .posts
     }
 
     var canSubmit: Bool {
-        guard !Self.normalized(query).isEmpty else { return false }
-        if mode == .posts {
-            return !Self.normalized(forumName).isEmpty
-        }
-        return true
+        !Self.normalized(query).isEmpty
     }
 
     func submit() async {
@@ -62,40 +70,34 @@ final class SearchModel {
 
         guard !normalizedQuery.isEmpty else {
             requestToken = UUID()
+            querySnapshot = nil
+            submittedQuery = ""
             resetResults(state: .failed("请输入搜索内容。"))
             return
         }
 
         let token = UUID()
         requestToken = token
-        forum = nil
-        results = []
-        currentPage = 0
-        hasMore = false
-        appendError = nil
-        isLoadingMore = false
-        postsQuerySnapshot = nil
-        state = .loading
+        let normalizedForumName = Self.normalized(forumName)
+        forumName = normalizedForumName
+        querySnapshot = QuerySnapshot(
+            mode: mode,
+            forumName: normalizedForumName.isEmpty ? nil : normalizedForumName,
+            query: normalizedQuery,
+            requestToken: token
+        )
+        submittedQuery = normalizedQuery
+        resetResultsForSubmission()
 
         switch mode {
-        case .forum:
-            await searchForum(normalizedQuery, token: token)
+        case .all:
+            await searchAll(query: normalizedQuery, forumName: normalizedForumName, token: token)
+        case .forums:
+            await searchForums(query: normalizedQuery, token: token)
         case .posts:
-            let normalizedForumName = Self.normalized(forumName)
-            forumName = normalizedForumName
-            guard !normalizedForumName.isEmpty else {
-                guard requestToken == token else { return }
-                state = .failed("请输入贴吧名称。")
-                return
-            }
-            postsQuerySnapshot = PostsQuerySnapshot(
-                forumName: normalizedForumName,
-                query: normalizedQuery,
-                requestToken: token
-            )
             await searchPosts(
-                forumName: normalizedForumName,
                 query: normalizedQuery,
+                forumName: normalizedForumName.isEmpty ? nil : normalizedForumName,
                 page: 1,
                 token: token
             )
@@ -106,17 +108,43 @@ final class SearchModel {
         await submit()
     }
 
+    func retryForums() async {
+        guard let snapshot = querySnapshot,
+              requestToken == snapshot.requestToken,
+              !snapshot.query.isEmpty else { return }
+        await searchForums(query: snapshot.query, token: snapshot.requestToken)
+    }
+
+    func retryPosts() async {
+        guard let snapshot = querySnapshot,
+              requestToken == snapshot.requestToken,
+              !snapshot.query.isEmpty else { return }
+        await searchPosts(
+            query: snapshot.query,
+            forumName: snapshot.forumName,
+            page: 1,
+            token: snapshot.requestToken
+        )
+    }
+
+    func clearQuery() {
+        query = ""
+        reset()
+    }
+
     func reset() {
         requestToken = UUID()
+        querySnapshot = nil
+        submittedQuery = ""
         resetResults(state: .idle)
     }
 
     func loadMore() async {
-        guard mode == .posts,
-              state == .loaded,
+        guard (mode == .all || mode == .posts),
+              postsState == .loaded,
               hasMore,
               !isLoadingMore,
-              let snapshot = postsQuerySnapshot,
+              let snapshot = querySnapshot,
               requestToken == snapshot.requestToken else { return }
 
         let token = snapshot.requestToken
@@ -130,13 +158,11 @@ final class SearchModel {
         }
 
         do {
-            let page = try await service.search(.init(
-                forumName: snapshot.forumName,
+            let page = try await service.searchThreads(.init(
                 query: snapshot.query,
+                forumName: snapshot.forumName,
                 page: nextPage,
-                pageSize: 30,
-                kind: .all,
-                onlyThread: false
+                pageSize: 30
             ))
             guard requestToken == token else { return }
 
@@ -144,19 +170,22 @@ final class SearchModel {
             results.append(contentsOf: page.results.filter { !existingIDs.contains($0.id) })
             currentPage = max(page.page.currentPage, nextPage)
             hasMore = page.page.hasMore
+            postsState = results.isEmpty ? .empty : .loaded
+            updateOverallState()
         } catch {
             guard requestToken == token else { return }
-            appendError = Self.message(for: error)
+            appendError = searchErrorMessage(error, fallback: "加载更多失败，请稍后重试。")
         }
     }
 
-    func threadSummary(for result: TiebaSearchResult) -> ThreadSummary {
+    func threadSummary(for result: TiebaThreadSearchResult) -> ThreadSummary {
         let title = result.title.isEmpty ? result.text : result.title
         let summary = result.title.isEmpty ? "" : result.text
-        let submittedForumName = postsQuerySnapshot?.forumName ?? forumName
+        let submittedForumName = querySnapshot?.forumName ?? forumName
         return ThreadSummary(
             id: result.threadID,
             forumName: result.forumName.isEmpty ? submittedForumName : result.forumName,
+            forumID: result.forumID,
             title: title.isEmpty ? "未命名主题" : title,
             summary: summary,
             authorName: result.authorName.isEmpty ? "匿名用户" : result.authorName,
@@ -167,73 +196,199 @@ final class SearchModel {
         )
     }
 
-    private func searchForum(_ forumName: String, token: UUID) async {
+    private func searchAll(query: String, forumName: String, token: UUID) async {
+        let service = self.service
+        let forumTask = Task { () -> SectionResult<TiebaForumSearchPage> in
+            do {
+                return .success(try await service.searchForums(.init(query: query, page: 1, pageSize: 30)))
+            } catch {
+                return .failure(searchErrorMessage(error, fallback: "贴吧搜索失败，请稍后重试。"))
+            }
+        }
+        let postsTask = Task { () -> SectionResult<TiebaThreadSearchPage> in
+            do {
+                return .success(try await service.searchThreads(.init(
+                    query: query,
+                    forumName: forumName.isEmpty ? nil : forumName,
+                    page: 1,
+                    pageSize: 30
+                )))
+            } catch {
+                return .failure(searchErrorMessage(error, fallback: "帖子搜索失败，请稍后重试。"))
+            }
+        }
+
+        let (forumResult, postsResult) = await (forumTask.value, postsTask.value)
+        guard requestToken == token else { return }
+
+        applyForumResult(forumResult)
+        applyPostsResult(postsResult, page: 1, append: false)
+        updateOverallState()
+    }
+
+    private func searchForums(query: String, token: UUID) async {
+        guard requestToken == token else { return }
+        forumState = .loading
+        updateOverallState()
+
         do {
-            let result = try await service.fetchForumInfo(.init(forumName: forumName))
+            let page = try await service.searchForums(.init(query: query, page: 1, pageSize: 30))
             guard requestToken == token else { return }
-            forum = result
-            state = .loaded
+            applyForumPage(page)
+            updateOverallState()
         } catch {
             guard requestToken == token else { return }
-            state = .failed(Self.message(for: error, fallback: "没有找到这个贴吧。"))
+            forumState = .failed(searchErrorMessage(error, fallback: "贴吧搜索失败，请稍后重试。"))
+            updateOverallState()
         }
     }
 
     private func searchPosts(
-        forumName: String,
         query: String,
+        forumName: String?,
         page: Int,
         token: UUID
     ) async {
+        guard requestToken == token else { return }
+        if page == 1 {
+            postsState = .loading
+            updateOverallState()
+        }
+
         do {
-            let response = try await service.search(.init(
-                forumName: forumName,
+            let response = try await service.searchThreads(.init(
                 query: query,
+                forumName: forumName,
                 page: page,
-                pageSize: 30,
-                kind: .all,
-                onlyThread: false
+                pageSize: 30
             ))
             guard requestToken == token else { return }
-            results = response.results
-            currentPage = response.page.currentPage == 0 ? page : response.page.currentPage
-            hasMore = response.page.hasMore
-            state = results.isEmpty ? .empty : .loaded
+            applyPostsResult(.success(response), page: page, append: page > 1)
+            updateOverallState()
         } catch {
             guard requestToken == token else { return }
-            state = .failed(Self.message(for: error, fallback: "帖子搜索失败，请稍后重试。"))
+            if page == 1 {
+                postsState = .failed(searchErrorMessage(error, fallback: "帖子搜索失败，请稍后重试。"))
+                updateOverallState()
+            } else {
+                appendError = searchErrorMessage(error, fallback: "加载更多失败，请稍后重试。")
+            }
         }
     }
 
-    private func resetResults(state: FeedLoadState) {
-        forum = nil
+    private func applyForumResult(_ result: SectionResult<TiebaForumSearchPage>) {
+        switch result {
+        case .success(let page):
+            applyForumPage(page)
+        case .failure(let message):
+            forumState = .failed(message)
+        }
+    }
+
+    private func applyForumPage(_ page: TiebaForumSearchPage) {
+        exactForum = page.exactMatch
+        relatedForums = page.relatedForums
+        forumState = page.exactMatch == nil && page.relatedForums.isEmpty ? .empty : .loaded
+    }
+
+    private func applyPostsResult(
+        _ result: SectionResult<TiebaThreadSearchPage>,
+        page requestedPage: Int,
+        append: Bool
+    ) {
+        switch result {
+        case .success(let page):
+            if append {
+                let existingIDs = Set(results.map(\.id))
+                results.append(contentsOf: page.results.filter { !existingIDs.contains($0.id) })
+            } else {
+                results = page.results
+            }
+            currentPage = max(page.page.currentPage, requestedPage)
+            hasMore = page.page.hasMore
+            appendError = nil
+            postsState = results.isEmpty ? .empty : .loaded
+        case .failure(let message):
+            postsState = .failed(message)
+        }
+    }
+
+    private func updateOverallState() {
+        switch mode {
+        case .all:
+            if forumState == .loading || postsState == .loading {
+                state = .loading
+            } else if case .failed(let forumMessage) = forumState,
+                      case .failed(let postsMessage) = postsState {
+                state = .failed("贴吧：\(forumMessage)\n帖子：\(postsMessage)")
+            } else if forumState == .loaded || postsState == .loaded {
+                state = .loaded
+            } else if forumState == .empty && postsState == .empty {
+                state = .empty
+            } else if case .failed = forumState, postsState == .empty {
+                state = .failed("贴吧搜索失败，帖子没有找到相关内容。")
+            } else if case .failed = postsState, forumState == .empty {
+                state = .failed("帖子搜索失败，贴吧没有找到相关内容。")
+            } else {
+                state = .idle
+            }
+        case .forums:
+            state = forumState
+        case .posts:
+            state = postsState
+        }
+    }
+
+    private func resetResultsForSubmission() {
+        exactForum = nil
+        relatedForums = []
         results = []
+        currentPage = 0
+        hasMore = false
+        appendError = nil
+        isLoadingMore = false
+        switch mode {
+        case .all:
+            forumState = .loading
+            postsState = .loading
+        case .forums:
+            forumState = .loading
+            postsState = .idle
+        case .posts:
+            forumState = .idle
+            postsState = .loading
+        }
+        state = .loading
+    }
+
+    private func resetResults(state: FeedLoadState) {
+        exactForum = nil
+        relatedForums = []
+        results = []
+        forumState = .idle
+        postsState = .idle
         self.state = state
         isLoadingMore = false
         appendError = nil
         currentPage = 0
         hasMore = false
-        postsQuerySnapshot = nil
     }
 
     private static func normalized(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+}
 
-    private static func message(for error: Error, fallback: String) -> String {
-        if let error = error as? TiebaReadOnlyClientError, error == .emptyContent {
-            return fallback
-        }
-        return (error as? LocalizedError)?.errorDescription ?? fallback
+private func searchErrorMessage(_ error: Error, fallback: String) -> String {
+    if let error = error as? TiebaReadOnlyClientError, error == .emptyContent {
+        return fallback
     }
-
-    private static func message(for error: Error) -> String {
-        (error as? LocalizedError)?.errorDescription ?? "搜索失败，请稍后重试。"
-    }
+    return (error as? LocalizedError)?.errorDescription ?? fallback
 }
 
 @MainActor
 struct SearchView: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.readingThemeStore) private var readingThemeStore
     @State private var model: SearchModel
     @FocusState private var focusedField: SearchField?
@@ -244,6 +399,7 @@ struct SearchView: View {
     private let accountGeneration: Int?
 
     private var theme: ReadingTheme { readingThemeStore.theme }
+    private var palette: ReadingThemePalette { theme.palette }
 
     init(
         service: any TiebaReadOnlyServing,
@@ -266,74 +422,16 @@ struct SearchView: View {
         @Bindable var model = model
 
         VStack(spacing: 0) {
-            Picker("搜索范围", selection: $model.mode) {
-                ForEach(SearchMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("search-kind")
-            .padding(.horizontal)
-            .padding(.top, 10)
-            .padding(.bottom, 8)
+            searchBar(model: $model)
+            modeTabs(model: $model)
 
             if model.mode == .posts {
-                HStack(spacing: 10) {
-                    Image(systemName: "building.2")
-                        .foregroundStyle(theme.palette.secondaryText)
-                    TextField("输入贴吧名称", text: $model.forumName)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("search-forum-name")
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(theme.palette.surface, in: .rect(cornerRadius: 14))
-                .padding(.horizontal)
-                .padding(.bottom, 8)
+                forumScopeField(model: $model)
             }
-
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(theme.palette.secondaryText)
-                TextField(
-                    model.mode == .forum ? "输入贴吧名称" : "输入帖子关键词",
-                    text: $model.query
-                )
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-                .focused($focusedField, equals: .query)
-                .accessibilityIdentifier("search-query")
-                .onSubmit {
-                    Task { await model.submit() }
-                }
-
-                if !model.query.isEmpty {
-                    Button("清除", systemImage: "xmark.circle.fill") {
-                        model.query = ""
-                    }
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(theme.palette.tertiaryText)
-                    .accessibilityIdentifier("search-clear-query")
-                }
-
-                Button("搜索", systemImage: "arrow.right") {
-                    Task { await model.submit() }
-                }
-                .labelStyle(.iconOnly)
-                .disabled(!model.canSubmit || model.state == .loading)
-                .accessibilityIdentifier("search-submit")
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(theme.palette.surface, in: .rect(cornerRadius: 14))
-            .padding(.horizontal)
-            .padding(.bottom, 8)
 
             content
         }
-        .background(theme.palette.pageBackground.ignoresSafeArea())
+        .background(palette.pageBackground.ignoresSafeArea())
         .navigationTitle("搜索")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityElement(children: .contain)
@@ -342,88 +440,226 @@ struct SearchView: View {
             focusedField = .query
         }
         .onChange(of: model.mode) { _, _ in
-            model.reset()
             focusedField = .query
+            if model.canSubmit {
+                Task { await self.model.submit() }
+            } else {
+                model.reset()
+            }
         }
     }
 
     private enum SearchField {
         case query
+        case forum
+    }
+
+    private func searchBar(model: Bindable<SearchModel>) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(palette.secondaryText)
+
+            TextField("贴吧、帖子", text: model.query)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .focused($focusedField, equals: .query)
+                .accessibilityIdentifier("search-query")
+                .onSubmit {
+                    Task { await self.model.submit() }
+                }
+
+            if !model.wrappedValue.query.isEmpty {
+                Button("清除", systemImage: "xmark.circle.fill") {
+                    self.model.clearQuery()
+                }
+                .labelStyle(.iconOnly)
+                .foregroundStyle(palette.tertiaryText)
+                .accessibilityIdentifier("search-clear-query")
+            }
+
+            Button("搜索", systemImage: "arrow.right") {
+                Task { await self.model.submit() }
+            }
+            .labelStyle(.iconOnly)
+            .disabled(!model.wrappedValue.canSubmit || self.model.state == .loading)
+            .accessibilityIdentifier("search-submit")
+
+            Button("取消") {
+                dismiss()
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(palette.accent)
+            .accessibilityIdentifier("search-cancel")
+        }
+        .font(.body)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(palette.surface, in: .rect(cornerRadius: 16))
+        .padding(.horizontal)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+    }
+
+    private func modeTabs(model: Bindable<SearchModel>) -> some View {
+        HStack(spacing: 0) {
+            ForEach(SearchMode.allCases) { mode in
+                let isSelected = model.wrappedValue.mode == mode
+                Button {
+                    model.wrappedValue.mode = mode
+                } label: {
+                    modeTabLabel(title: mode.title, isSelected: isSelected)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("search-mode-\(mode.rawValue)")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .background(palette.pageBackground)
+        .accessibilityElement(children: .contain)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(palette.separator)
+                .frame(height: 0.5)
+        }
+        .accessibilityIdentifier("search-mode-tabs")
+    }
+
+    private func modeTabLabel(title: String, isSelected: Bool) -> some View {
+        VStack(spacing: 7) {
+            Text(title)
+                .font(.body.weight(isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? palette.primaryText : palette.secondaryText)
+            Capsule()
+                .fill(isSelected ? palette.accent : .clear)
+                .frame(width: 32, height: 3)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 9)
+        .padding(.bottom, 8)
+    }
+
+    private func forumScopeField(model: Bindable<SearchModel>) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "building.2")
+                .foregroundStyle(palette.secondaryText)
+            TextField("贴吧名称（可选）", text: model.forumName)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($focusedField, equals: .forum)
+                .accessibilityIdentifier("search-forum-name")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(palette.surface, in: .rect(cornerRadius: 14))
+        .padding(.horizontal)
+        .padding(.bottom, 6)
     }
 
     @ViewBuilder
     private var content: some View {
-        switch model.state {
-        case .idle:
+        if model.submittedQuery.isEmpty {
             ContentUnavailableView(
-                model.mode == .forum ? "搜索贴吧" : "搜索帖子",
+                "搜索贴吧和帖子",
                 systemImage: "magnifyingglass",
-                description: Text(
-                    model.mode == .forum
-                        ? "输入贴吧名称后开始搜索。"
-                        : "输入贴吧名称和关键词后开始搜索。"
-                )
+                description: Text("输入关键词后，查看贴吧、相关贴吧和帖子结果。")
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .loading:
-            ProgressView("正在搜索")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .failed(let message):
-            ContentUnavailableView {
-                Label("搜索失败", systemImage: "magnifyingglass.circle")
-            } description: {
-                Text(message)
-            } actions: {
-                Button("重试") {
-                    Task { await model.retry() }
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    if model.mode == .all || model.mode == .forums {
+                        forumSection
+                    }
+                    if model.mode == .all || model.mode == .posts {
+                        postsSection
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(!model.canSubmit)
+                .padding(.horizontal)
+                .padding(.vertical, 12)
             }
-        case .empty:
-            ContentUnavailableView(
-                "没有找到相关内容",
-                systemImage: "text.page.badge.magnifyingglass",
-                description: Text("换个关键词或确认贴吧名称后再试。")
-            )
-        case .loaded:
-            if model.mode == .forum {
-                forumResult
-            } else {
-                postResults
-            }
+            .scrollIndicators(.hidden)
         }
     }
 
     @ViewBuilder
-    private var forumResult: some View {
-        if let forum = model.forum {
-            List {
-                Section("贴吧结果") {
+    private var forumSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SearchSectionTitle(title: "贴吧", query: model.submittedQuery, palette: palette)
+
+            switch model.forumState {
+            case .idle:
+                EmptyView()
+            case .loading:
+                SearchSectionLoadingView(title: "正在搜索贴吧…", palette: palette)
+            case .failed(let message):
+                SearchSectionFailureView(message: message, palette: palette) {
+                    Task { await model.retryForums() }
+                }
+            case .empty:
+                SearchSectionEmptyView(message: "没有找到相关贴吧。", palette: palette)
+            case .loaded:
+                if let exactForum = model.exactForum {
                     NavigationLink {
-                        ForumThreadsView(
-                            forum: recommendedForum(from: forum),
-                            model: ForumThreadsModel(forumName: forum.name, service: detailService),
-                            library: library,
-                            detailService: detailService,
-                            loginModel: loginModel,
-                            favoritesModel: favoritesModel,
-                            accountGeneration: accountGeneration
-                        )
+                        forumDestination(exactForum)
                     } label: {
-                        ForumSearchResultRow(forum: forum)
+                        ForumSearchCard(forum: exactForum, query: model.submittedQuery, palette: palette)
                     }
-                    .accessibilityIdentifier("search-forum-result-\(forum.id)")
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("search-forum-result-\(exactForum.id)")
+                }
+
+                if !model.relatedForums.isEmpty {
+                    HStack {
+                        Text("相关贴吧")
+                            .font(.headline)
+                            .foregroundStyle(palette.primaryText)
+                        Spacer()
+                        Text("查看更多")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.tertiaryText)
+                    }
+
+                    LazyVGrid(
+                        columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                        spacing: 10
+                    ) {
+                        ForEach(model.relatedForums) { forum in
+                            NavigationLink {
+                                forumDestination(forum)
+                            } label: {
+                                RelatedForumCard(forum: forum, query: model.submittedQuery, palette: palette)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("search-related-forum-\(forum.id)")
+                        }
+                    }
                 }
             }
-            .listStyle(.plain)
-            .readingListAppearance(theme)
         }
+        .padding(14)
+        .background(palette.surface, in: .rect(cornerRadius: 22))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("search-forum-section")
     }
 
-    private var postResults: some View {
-        List {
-            Section {
+    @ViewBuilder
+    private var postsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SearchSectionTitle(title: "帖子", query: model.submittedQuery, palette: palette)
+
+            switch model.postsState {
+            case .idle:
+                EmptyView()
+            case .loading:
+                SearchSectionLoadingView(title: "正在搜索帖子…", palette: palette)
+            case .failed(let message):
+                SearchSectionFailureView(message: message, palette: palette) {
+                    Task { await model.retryPosts() }
+                }
+            case .empty:
+                SearchSectionEmptyView(message: "没有找到相关帖子。", palette: palette)
+            case .loaded:
                 ForEach(model.results) { result in
                     if result.threadID > 0 {
                         NavigationLink {
@@ -436,112 +672,218 @@ struct SearchView: View {
                                 accountGeneration: accountGeneration
                             )
                         } label: {
-                            SearchResultRow(result: result)
+                            SearchResultCard(result: result, query: model.submittedQuery, palette: palette)
                         }
-                        .accessibilityIdentifier("search-result-\(result.id)")
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier(searchResultIdentifier(for: result))
                     } else {
-                        SearchResultRow(result: result)
-                            .accessibilityIdentifier("search-result-\(result.id)")
+                        SearchResultCard(result: result, query: model.submittedQuery, palette: palette)
+                            .accessibilityIdentifier(searchResultIdentifier(for: result))
                     }
                 }
-            } header: {
-                Text("搜索结果")
-            } footer: {
-                Text("共 \(model.results.count) 条已加载结果")
-            }
 
-            if model.hasMore {
-                Section {
+                if model.hasMore {
                     Button(model.isLoadingMore ? "正在加载…" : "加载更多") {
                         Task { await model.loadMore() }
                     }
+                    .buttonStyle(.bordered)
+                    .frame(maxWidth: .infinity)
                     .disabled(model.isLoadingMore)
                     .accessibilityIdentifier("search-load-more")
                 }
-            }
 
-            if let appendError = model.appendError {
-                Section {
+                if let appendError = model.appendError {
                     Button("加载更多失败：\(appendError)，重试") {
                         Task { await model.loadMore() }
                     }
+                    .buttonStyle(.bordered)
+                    .frame(maxWidth: .infinity)
                     .accessibilityIdentifier("search-load-more-retry")
                 }
             }
         }
-        .listStyle(.plain)
-        .readingListAppearance(theme)
-        .accessibilityIdentifier("search-results")
+        .padding(14)
+        .background(palette.surface, in: .rect(cornerRadius: 22))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("search-post-section")
     }
 
-    private func recommendedForum(from forum: TiebaForumInfo) -> TiebaRecommendedForum {
-        TiebaRecommendedForum(
-            id: forum.id,
-            name: forum.name,
-            avatarURL: forum.avatarURL,
-            slogan: forum.slogan,
-            memberCount: forum.memberCount,
-            postCount: forum.postCount,
-            sectionTitle: "搜索结果"
+    private func forumDestination(_ forum: TiebaForumSearchResult) -> some View {
+        ForumThreadsView(
+            forum: TiebaRecommendedForum(
+                id: forum.id,
+                name: forum.name,
+                avatarURL: forum.avatarURL,
+                slogan: forum.slogan,
+                memberCount: forum.memberCount,
+                postCount: forum.postCount,
+                sectionTitle: "搜索结果"
+            ),
+            model: ForumThreadsModel(forumName: forum.name, service: detailService),
+            library: library,
+            detailService: detailService,
+            loginModel: loginModel,
+            favoritesModel: favoritesModel,
+            accountGeneration: accountGeneration
         )
+    }
+
+    private func searchResultIdentifier(for result: TiebaThreadSearchResult) -> String {
+        let stableID = result.postID > 0 ? result.postID : result.threadID
+        return "search-result-\(stableID)"
     }
 }
 
-private struct ForumSearchResultRow: View {
-    @Environment(\.readingThemeStore) private var readingThemeStore
-    let forum: TiebaForumInfo
+private struct SearchSectionTitle: View {
+    let title: String
+    let query: String
+    let palette: ReadingThemePalette
 
-    private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(palette.primaryText)
+            Spacer()
+            Text(query)
+                .font(.caption)
+                .foregroundStyle(palette.tertiaryText)
+                .lineLimit(1)
+        }
+    }
+}
+
+private struct SearchSectionLoadingView: View {
+    let title: String
+    let palette: ReadingThemePalette
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ProgressView()
+            Text(title)
+                .foregroundStyle(palette.secondaryText)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 18)
+    }
+}
+
+private struct SearchSectionEmptyView: View {
+    let message: String
+    let palette: ReadingThemePalette
+
+    var body: some View {
+        Text(message)
+            .font(.subheadline)
+            .foregroundStyle(palette.secondaryText)
+            .padding(.vertical, 12)
+    }
+}
+
+private struct SearchSectionFailureView: View {
+    let message: String
+    let palette: ReadingThemePalette
+    let onRetry: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(palette.secondaryText)
+            Button("重试", action: onRetry)
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(.vertical, 8)
+    }
+}
+
+private struct ForumSearchCard: View {
+    let forum: TiebaForumSearchResult
+    let query: String
+    let palette: ReadingThemePalette
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            AsyncImage(url: forum.avatarURL) { image in
-                image.resizable().scaledToFill()
-            } placeholder: {
-                Image(systemName: "bubble.left.and.bubble.right.fill")
-                    .resizable()
-                    .scaledToFit()
-                    .padding(11)
-                    .foregroundStyle(palette.tertiaryText)
-            }
-            .frame(width: 52, height: 52)
-            .background(palette.surface, in: .rect(cornerRadius: 14))
-            .clipShape(.rect(cornerRadius: 14))
+            ForumAvatar(url: forum.avatarURL, palette: palette, size: 64)
 
             VStack(alignment: .leading, spacing: 5) {
-                Text(forum.name + "吧")
-                    .font(.headline)
-                    .foregroundStyle(palette.primaryText)
+                highlightedText(forum.name + "吧", query: query, palette: palette)
+                    .font(.title3.weight(.semibold))
                 if !forum.slogan.isEmpty {
                     Text(forum.slogan)
                         .font(.subheadline)
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(2)
                 }
-                Text("\(forum.memberCount.formatted(.number.notation(.compactName))) 人关注 · \(forum.threadCount.formatted(.number.notation(.compactName))) 个主题")
+                Text("关注 (forum.memberCount.formatted(.number.notation(.compactName))) · 帖子 (forum.postCount.formatted(.number.notation(.compactName)))")
                     .font(.caption)
                     .foregroundStyle(palette.tertiaryText)
             }
+
+            Spacer(minLength: 0)
         }
         .padding(.vertical, 4)
     }
 }
 
-private struct SearchResultRow: View {
-    @Environment(\.readingThemeStore) private var readingThemeStore
-    let result: TiebaSearchResult
+private struct RelatedForumCard: View {
+    let forum: TiebaForumSearchResult
+    let query: String
+    let palette: ReadingThemePalette
 
-    private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
+    var body: some View {
+        HStack(alignment: .center, spacing: 9) {
+            ForumAvatar(url: forum.avatarURL, palette: palette, size: 42)
+            VStack(alignment: .leading, spacing: 3) {
+                highlightedText(forum.name + "吧", query: query, palette: palette)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Text("关注 \(forum.memberCount.formatted(.number.notation(.compactName)))")
+                    .font(.caption)
+                    .foregroundStyle(palette.tertiaryText)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(8)
+        .background(palette.pageBackground, in: .rect(cornerRadius: 14))
+    }
+}
+
+private struct ForumAvatar: View {
+    let url: URL?
+    let palette: ReadingThemePalette
+    let size: CGFloat
+
+    var body: some View {
+        AsyncImage(url: url) { image in
+            image.resizable().scaledToFill()
+        } placeholder: {
+            Image(systemName: "bubble.left.and.bubble.right.fill")
+                .resizable()
+                .scaledToFit()
+                .padding(size * 0.22)
+                .foregroundStyle(palette.tertiaryText)
+        }
+        .frame(width: size, height: size)
+        .background(palette.pageBackground, in: .rect(cornerRadius: size * 0.24))
+        .clipShape(.rect(cornerRadius: size * 0.24))
+    }
+}
+
+private struct SearchResultCard: View {
+    let result: TiebaThreadSearchResult
+    let query: String
+    let palette: ReadingThemePalette
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
-                Text(result.forumName.isEmpty ? "贴吧" : result.forumName + "吧")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.primaryText)
-                Text(result.isComment ? "回复" : "主题")
-                    .font(.caption)
-                    .foregroundStyle(palette.accent)
+                highlightedText(
+                    result.forumName.isEmpty ? "贴吧" : result.forumName + "吧",
+                    query: query,
+                    palette: palette
+                )
+                .font(.subheadline.weight(.semibold))
                 Spacer()
                 if let createdAt = result.createdAt {
                     Text(createdAt, style: .relative)
@@ -550,13 +892,17 @@ private struct SearchResultRow: View {
                 }
             }
 
-            Text(result.title.isEmpty ? result.text : result.title)
-                .font(.headline)
-                .foregroundStyle(palette.primaryText)
-                .lineLimit(3)
+            highlightedText(
+                result.title.isEmpty ? result.text : result.title,
+                query: query,
+                palette: palette
+            )
+            .font(.headline)
+            .foregroundStyle(palette.primaryText)
+            .lineLimit(3)
 
             if !result.text.isEmpty, result.text != result.title {
-                Text(result.text)
+                highlightedText(result.text, query: query, palette: palette)
                     .font(.subheadline)
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(3)
@@ -571,4 +917,38 @@ private struct SearchResultRow: View {
         .padding(.vertical, 5)
         .accessibilityElement(children: .combine)
     }
+}
+
+private func highlightedText(
+    _ text: String,
+    query: String,
+    palette: ReadingThemePalette
+) -> Text {
+    let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !normalizedQuery.isEmpty else {
+        return Text(text).foregroundStyle(palette.primaryText)
+    }
+
+    var output = Text("")
+    var cursor = text.startIndex
+    while cursor < text.endIndex,
+          let range = text.range(
+              of: normalizedQuery,
+              options: [.caseInsensitive],
+              range: cursor..<text.endIndex
+          ) {
+        if cursor < range.lowerBound {
+            output = output + Text(String(text[cursor..<range.lowerBound]))
+                .foregroundStyle(palette.primaryText)
+        }
+        output = output + Text(String(text[range]))
+            .foregroundStyle(palette.accent)
+        cursor = range.upperBound
+    }
+
+    if cursor < text.endIndex {
+        output = output + Text(String(text[cursor..<text.endIndex]))
+            .foregroundStyle(palette.primaryText)
+    }
+    return output
 }

@@ -1036,6 +1036,105 @@ private final class PersonalizedPageService: TiebaReadOnlyServing, @unchecked Se
     func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] { throw TestError.offline }
 }
 
+private actor SearchRequestGate {
+    private var requestedQueries = Set<String>()
+    private var requestWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+    private var suspendedQueries = Set<String>()
+    private var responseWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+    func suspend(_ query: String) {
+        suspendedQueries.insert(query)
+    }
+
+    func recordRequest(_ query: String) {
+        requestedQueries.insert(query)
+        requestWaiters.removeValue(forKey: query)?.forEach { $0.resume() }
+    }
+
+    func waitForRequest(_ query: String) async {
+        guard !requestedQueries.contains(query) else { return }
+        await withCheckedContinuation { continuation in
+            requestWaiters[query, default: []].append(continuation)
+        }
+    }
+
+    func waitForResponse(_ query: String) async {
+        guard suspendedQueries.contains(query) else { return }
+        await withCheckedContinuation { continuation in
+            responseWaiters[query, default: []].append(continuation)
+        }
+    }
+
+    func resume(_ query: String) {
+        suspendedQueries.remove(query)
+        responseWaiters.removeValue(forKey: query)?.forEach { $0.resume() }
+    }
+}
+
+@MainActor
+private final class SearchRaceService: TiebaReadOnlyServing, @unchecked Sendable {
+    private let base = MockTiebaReadOnlyService.fixture()
+    private let gate = SearchRequestGate()
+    private let pages: [String: TiebaThreadSearchPage]
+
+    init(pages: [String: TiebaThreadSearchPage]) {
+        self.pages = pages
+    }
+
+    func suspend(_ query: String) async {
+        await gate.suspend(query)
+    }
+
+    func waitForRequest(_ query: String) async {
+        await gate.waitForRequest(query)
+    }
+
+    func resume(_ query: String) async {
+        await gate.resume(query)
+    }
+
+    func fetchForumInfo(_ request: TiebaForumInfoRequest) async throws -> TiebaForumInfo {
+        try await base.fetchForumInfo(request)
+    }
+
+    func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage {
+        try await base.fetchThreads(request)
+    }
+
+    func fetchPosts(_ request: TiebaPostPageRequest) async throws -> TiebaPostPage {
+        try await base.fetchPosts(request)
+    }
+
+    func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage {
+        try await base.fetchComments(request)
+    }
+
+    func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage {
+        try await base.search(request)
+    }
+
+    func searchForums(_ request: TiebaForumSearchRequest) async throws -> TiebaForumSearchPage {
+        try await base.searchForums(request)
+    }
+
+    func searchThreads(_ request: TiebaThreadSearchRequest) async throws -> TiebaThreadSearchPage {
+        await gate.recordRequest(request.query)
+        await gate.waitForResponse(request.query)
+        return pages[request.query] ?? .init(
+            page: .init(pageSize: 0, currentPage: request.page, totalCount: 0, totalPage: 1, hasMore: false, hasPrevious: request.page > 1),
+            results: []
+        )
+    }
+
+    func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] {
+        try await base.fetchForumRecommendations()
+    }
+
+    func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage {
+        try await base.fetchPersonalizedPosts(request)
+    }
+}
+
 @MainActor
 @Suite(.serialized)
 struct TiebaReadOnlyServiceTests {
@@ -1216,6 +1315,37 @@ struct TiebaReadOnlyServiceTests {
         )))
         #expect(searchRequest.url?.absoluteString == "https://tiebac.baidu.com/c/s/searchpost")
         #expect(String(data: searchRequest.httpBody!, encoding: .utf8)?.contains("sign=1f7591df920f4f11d3f01009d969a58f") == true)
+    }
+
+    @Test
+    func mobileRequestBuilderBuildsOfficialSearchRequests() throws {
+        let builder = TiebaMobileReadOnlyRequestBuilder()
+
+        let forumRequest = try builder.makeRequest(for: .forumSearch(.init(
+            query: "上海",
+            page: 1,
+            pageSize: 30
+        )))
+        let forumURL = try #require(forumRequest.url)
+        let forumComponents = try #require(URLComponents(url: forumURL, resolvingAgainstBaseURL: false))
+        #expect(forumComponents.path == "/mo/q/search/forum")
+        #expect(forumRequest.httpMethod == "GET")
+        #expect(forumRequest.value(forHTTPHeaderField: "Accept") == "application/json")
+        #expect(forumComponents.queryItems?.contains(.init(name: "word", value: "上海")) == true)
+        #expect(forumComponents.queryItems?.contains(.init(name: "pn", value: "1")) == true)
+
+        let threadRequest = try builder.makeRequest(for: .threadSearch(.init(
+            query: "地铁",
+            forumName: "上海吧",
+            page: 2,
+            pageSize: 20
+        )))
+        let threadURL = try #require(threadRequest.url)
+        let threadComponents = try #require(URLComponents(url: threadURL, resolvingAgainstBaseURL: false))
+        #expect(threadComponents.path == "/mo/q/search/thread")
+        #expect(threadRequest.httpMethod == "GET")
+        #expect(threadComponents.queryItems?.contains(.init(name: "fname", value: "上海吧")) == true)
+        #expect(threadRequest.value(forHTTPHeaderField: "Referer")?.contains("/mo/q/searchpage") == true)
     }
 
     @Test(arguments: [
@@ -1419,12 +1549,16 @@ struct TiebaReadOnlyServiceTests {
             kind: .all,
             onlyThread: false
         ))
+        let forumSearch = try await service.searchForums(.init(query: "swift", page: 1, pageSize: 30))
+        let threadSearch = try await service.searchThreads(.init(query: "async", forumName: nil, page: 1, pageSize: 30))
 
         #expect(forum.name == "swift")
         #expect(threads.threads.map(\.id) == [100])
         #expect(posts.posts.map(\.plainText) == ["楼层正文"])
         #expect(comments.comments.map { $0.fragments.plainText } == ["楼中楼评论"])
         #expect(search.results.map(\.title) == ["搜索标题"])
+        #expect(forumSearch.exactMatch?.name == "swift")
+        #expect(threadSearch.results.map(\.title) == ["搜索标题"])
     }
 
     @Test
@@ -1622,6 +1756,101 @@ struct TiebaReadOnlyServiceTests {
     }
 
     @Test
+    func officialForumSearchDecodesExactAndRelatedForums() throws {
+        let data = Data("""
+        {
+          "no": 0,
+          "error": "",
+          "data": {
+            "pn": 1,
+            "has_more": 0,
+            "exactMatch": {
+              "forum_id": "1",
+              "forum_name": "shanghai",
+              "forum_name_show": "上海",
+              "avatar": "http://tb.himg.baidu.com/avatar.jpg",
+              "slogan": "上海吧简介",
+              "concern_num_ori": "2570000",
+              "post_num_ori": "17410000"
+            },
+            "fuzzyMatch": [{
+              "forum_id": 2,
+              "forum_name": "shanghai-shenhua",
+              "forum_name_show": "上海申花吧",
+              "avatar": "",
+              "intro": "足球讨论",
+              "concern_num_ori": 309,
+              "post_num_ori": 1200
+            }]
+          }
+        }
+        """.utf8)
+
+        let page = try TiebaReadOnlyResponseDecoder().decodeForumSearchPage(from: data, requestedPage: 1)
+
+        #expect(page.exactMatch?.id == 1)
+        #expect(page.exactMatch?.name == "上海")
+        #expect(page.exactMatch?.memberCount == 2_570_000)
+        #expect(page.relatedForums.map(\.name) == ["上海申花吧"])
+    }
+
+    @Test
+    func officialThreadSearchDecodesForumAndAuthorFields() throws {
+        let data = Data("""
+        {
+          "no": 0,
+          "error": "",
+          "data": {
+            "current_page": 1,
+            "has_more": 0,
+            "post_list": [{
+              "tid": "100",
+              "pid": "200",
+              "forum_id": "1",
+              "forum_name": "swift",
+              "title": "搜索标题",
+              "content": "搜索正文",
+              "user": { "name_show": "作者" },
+              "time": "1700000000"
+            }]
+          }
+        }
+        """.utf8)
+
+        let page = try TiebaReadOnlyResponseDecoder().decodeThreadSearchPage(from: data, requestedPage: 1)
+
+        #expect(page.page.currentPage == 1)
+        #expect(page.results[0].threadID == 100)
+        #expect(page.results[0].postID == 200)
+        #expect(page.results[0].forumID == 1)
+        #expect(page.results[0].authorName == "作者")
+        #expect(page.results[0].createdAt == Date(timeIntervalSince1970: 1_700_000_000))
+    }
+
+    @Test
+    func officialSearchEnvelopePreservesServerErrorsAndRejectsMissingData() throws {
+        let serverError = Data("""
+        { "no": 7, "error": "搜索服务不可用", "data": {} }
+        """.utf8)
+        do {
+            _ = try TiebaReadOnlyResponseDecoder().decodeThreadSearchPage(from: serverError, requestedPage: 1)
+            Issue.record("官方搜索业务错误不应被当作成功")
+        } catch let error as TiebaReadOnlyClientError {
+            #expect(error == .server(code: 7, message: "搜索服务不可用"))
+        }
+
+        let missingData = Data("""
+        { "no": 0, "error": "success" }
+        """.utf8)
+        do {
+            _ = try TiebaReadOnlyResponseDecoder().decodeForumSearchPage(from: missingData, requestedPage: 1)
+            Issue.record("缺少 data 的官方搜索响应不应被当作成功")
+        } catch let error as TiebaReadOnlyClientError {
+            #expect(error == .invalidResponse)
+        }
+    }
+
+    @Test
     func protobufServerErrorIsPreserved() throws {
         let data = ProtoFixture.message(1, ProtoFixture.concat(
             ProtoFixture.varint(1, 5),
@@ -1638,22 +1867,23 @@ struct TiebaReadOnlyServiceTests {
 @Suite(.serialized)
 struct SearchModelTests {
     @Test
-    func exactForumSearchLoadsForumResult() async {
+    func combinedSearchLoadsForumAndPostSections() async {
         let model = SearchModel(service: MockTiebaReadOnlyService.fixture())
         model.query = " swift "
 
         await model.submit()
 
         #expect(model.state == .loaded)
-        #expect(model.forum?.name == "swift")
-        #expect(model.results.isEmpty)
+        #expect(model.mode == .all)
+        #expect(model.exactForum?.name == "swift")
+        #expect(model.relatedForums.map(\.name) == ["swiftui"])
+        #expect(model.results.map(\.title) == ["搜索标题"])
     }
 
     @Test
-    func postSearchRequiresForumAndLoadsResults() async {
+    func postSearchUsesOptionalForumScopeAndLoadsResults() async {
         let model = SearchModel(service: MockTiebaReadOnlyService.fixture())
         model.mode = .posts
-        model.forumName = "swift"
         model.query = "async"
 
         await model.submit()
@@ -1661,6 +1891,7 @@ struct SearchModelTests {
         #expect(model.state == .loaded)
         #expect(model.results.map(\.title) == ["搜索标题"])
         #expect(model.threadSummary(for: model.results[0]).id == 100)
+        #expect(model.threadSummary(for: model.results[0]).forumID == 1)
     }
 
     @Test
@@ -1671,7 +1902,7 @@ struct SearchModelTests {
         await model.submit()
 
         #expect(model.state == .failed("请输入搜索内容。"))
-        #expect(model.forum == nil)
+        #expect(model.exactForum == nil)
         #expect(model.results.isEmpty)
     }
 
@@ -1680,14 +1911,114 @@ struct SearchModelTests {
         let model = SearchModel(service: MockTiebaReadOnlyService.fixture())
         model.query = "swift"
         await model.submit()
-        #expect(model.forum != nil)
+        #expect(model.exactForum != nil)
 
         model.mode = .posts
         model.reset()
 
         #expect(model.state == .idle)
-        #expect(model.forum == nil)
+        #expect(model.exactForum == nil)
         #expect(model.results.isEmpty)
+    }
+
+    @Test
+    func combinedSearchKeepsPostResultsWhenForumSectionFails() async {
+        var service = MockTiebaReadOnlyService.fixture()
+        service.forumSearchError = TiebaReadOnlyClientError.emptyContent
+        let model = SearchModel(service: service)
+        model.query = "swift"
+
+        await model.submit()
+
+        #expect(model.forumState == .failed("贴吧搜索失败，请稍后重试。"))
+        #expect(model.postsState == .loaded)
+        #expect(model.state == .loaded)
+        #expect(model.results.map(\.title) == ["搜索标题"])
+    }
+
+    @Test
+    func postSearchPaginationAppendsNewResultsWithoutDuplicates() async {
+        var service = MockTiebaReadOnlyService.fixture()
+        let secondResult = TiebaThreadSearchResult(
+            threadID: 101,
+            postID: 201,
+            forumID: 1,
+            forumName: "swift",
+            title: "第二页标题",
+            text: "第二页正文",
+            authorName: "第二位作者",
+            createdAt: nil
+        )
+        service.threadSearchPages = [
+            1: TiebaThreadSearchPage(
+                page: .init(pageSize: 1, currentPage: 1, totalCount: 2, totalPage: 2, hasMore: true, hasPrevious: false),
+                results: service.threadSearchPage?.results ?? []
+            ),
+            2: TiebaThreadSearchPage(
+                page: .init(pageSize: 2, currentPage: 2, totalCount: 2, totalPage: 2, hasMore: false, hasPrevious: true),
+                results: [service.threadSearchPage!.results[0], secondResult]
+            )
+        ]
+        let model = SearchModel(service: service)
+        model.mode = .posts
+        model.query = "swift"
+
+        await model.submit()
+        #expect(model.hasMore)
+        await model.loadMore()
+
+        #expect(model.results.map(\.id) == [service.threadSearchPage!.results[0].id, secondResult.id])
+        #expect(!model.hasMore)
+        #expect(model.currentPage == 2)
+    }
+
+    @Test
+    func staleSearchResponseCannotReplaceTheLatestSubmittedQuery() async {
+        let oldResult = TiebaThreadSearchResult(
+            threadID: 301,
+            postID: 401,
+            forumID: 1,
+            forumName: "swift",
+            title: "旧关键词结果",
+            text: "旧结果",
+            authorName: "旧作者",
+            createdAt: nil
+        )
+        let newResult = TiebaThreadSearchResult(
+            threadID: 302,
+            postID: 402,
+            forumID: 1,
+            forumName: "swift",
+            title: "新关键词结果",
+            text: "新结果",
+            authorName: "新作者",
+            createdAt: nil
+        )
+        let service = SearchRaceService(pages: [
+            "old": .init(
+                page: .init(pageSize: 1, currentPage: 1, totalCount: 1, totalPage: 1, hasMore: false, hasPrevious: false),
+                results: [oldResult]
+            ),
+            "new": .init(
+                page: .init(pageSize: 1, currentPage: 1, totalCount: 1, totalPage: 1, hasMore: false, hasPrevious: false),
+                results: [newResult]
+            )
+        ])
+        await service.suspend("old")
+
+        let model = SearchModel(service: service)
+        model.mode = .posts
+        model.query = "old"
+        let oldRequest = Task { await model.submit() }
+        await service.waitForRequest("old")
+
+        model.query = "new"
+        await model.submit()
+        await service.resume("old")
+        await oldRequest.value
+
+        #expect(model.submittedQuery == "new")
+        #expect(model.results.map(\.title) == ["新关键词结果"])
     }
 
 }
@@ -1758,12 +2089,46 @@ private extension MockTiebaReadOnlyService {
             isComment: false,
             createdAt: nil
         )
+        let exactForum = TiebaForumSearchResult(
+            id: 1,
+            name: "swift",
+            avatarURL: nil,
+            slogan: "SwiftUI",
+            memberCount: 12,
+            postCount: 34,
+            isExactMatch: true
+        )
+        let relatedForum = TiebaForumSearchResult(
+            id: 2,
+            name: "swiftui",
+            avatarURL: nil,
+            slogan: "SwiftUI 相关讨论",
+            memberCount: 8,
+            postCount: 13,
+            isExactMatch: false
+        )
+        let threadSearch = TiebaThreadSearchResult(
+            threadID: 100,
+            postID: 200,
+            forumID: 1,
+            forumName: "swift",
+            title: "搜索标题",
+            text: "搜索正文",
+            authorName: "作者",
+            createdAt: nil
+        )
         return MockTiebaReadOnlyService(
             forumInfo: forum,
             threadPage: TiebaThreadPage(forum: forum, page: page, threads: [thread]),
             postPage: TiebaPostPage(forum: forum, thread: thread, page: page, posts: [post]),
             commentPage: TiebaCommentPage(page: page, comments: [comment]),
-            searchPage: TiebaSearchPage(page: page, results: [search])
+            searchPage: TiebaSearchPage(page: page, results: [search]),
+            forumSearchPage: TiebaForumSearchPage(
+                exactMatch: exactForum,
+                relatedForums: [relatedForum],
+                page: page
+            ),
+            threadSearchPage: TiebaThreadSearchPage(page: page, results: [threadSearch])
         )
     }
 }

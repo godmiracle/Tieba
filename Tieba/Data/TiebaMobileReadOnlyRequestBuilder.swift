@@ -76,6 +76,27 @@ struct TiebaMobileReadOnlyRequestBuilder: TiebaReadOnlyRequestBuilding {
                 ]
             )
 
+        case let .forumSearch(request):
+            return try makeHybridSearchRequest(
+                path: "/mo/q/search/forum",
+                queryItems: [
+                    URLQueryItem(name: "word", value: request.query),
+                    URLQueryItem(name: "pn", value: String(request.page)),
+                    URLQueryItem(name: "rn", value: String(request.pageSize))
+                ]
+            )
+
+        case let .threadSearch(request):
+            var queryItems = [
+                URLQueryItem(name: "word", value: request.query),
+                URLQueryItem(name: "pn", value: String(request.page)),
+                URLQueryItem(name: "rn", value: String(request.pageSize))
+            ]
+            if let forumName = request.forumName, !forumName.isEmpty {
+                queryItems.append(URLQueryItem(name: "fname", value: forumName))
+            }
+            return try makeHybridSearchRequest(path: "/mo/q/search/thread", queryItems: queryItems)
+
         case .forumRecommendations:
             let common = makeRecommendationCommonRequest()
             let payload = ProtoWire.message(1, ProtoWire.concat(
@@ -212,6 +233,14 @@ struct TiebaMobileReadOnlyRequestBuilder: TiebaReadOnlyRequestBuilding {
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = Self.formEncode(parameters + [("sign", signature)])
+        return request
+    }
+
+    private func makeHybridSearchRequest(path: String, queryItems: [URLQueryItem]) throws -> URLRequest {
+        var request = try makeBaseRequest(path: path, queryItems: queryItems)
+        request.httpMethod = "GET"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("https://tieba.baidu.com/mo/q/searchpage?page=index", forHTTPHeaderField: "Referer")
         return request
     }
 

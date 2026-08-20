@@ -17,7 +17,9 @@ enum UITestingFixture {
         let store = InMemoryLocalProfileLibraryStore()
         let library = LocalProfileLibraryModel(store: store)
         let detailService = FixtureDetailService(
-            multiPage: ProcessInfo.processInfo.arguments.contains("-ui-testing-detail-multi-page")
+            multiPage: ProcessInfo.processInfo.arguments.contains("-ui-testing-detail-multi-page"),
+            emptySearch: ProcessInfo.processInfo.arguments.contains("-ui-testing-search-empty"),
+            searchFailure: ProcessInfo.processInfo.arguments.contains("-ui-testing-search-failure")
         )
         if !ProcessInfo.processInfo.arguments.contains("-ui-testing-empty-profile") {
             library.recordVisit(sample)
@@ -289,9 +291,15 @@ enum UITestingFixture {
 
     private struct FixtureDetailService: TiebaReadOnlyServing {
         private let multiPage: Bool
+        private let emptySearch: Bool
+        private let searchFailure: Bool
         private let forum = TiebaForumInfo(
             id: 1, name: "本机测试吧", category: "", subcategory: "", avatarURL: nil,
             slogan: "", memberCount: 0, postCount: 0, threadCount: 0, hasManagers: false
+        )
+        private let relatedForum = TiebaForumSearchResult(
+            id: 2, name: "本机相关吧", avatarURL: nil, slogan: "固定相关贴吧样本。",
+            memberCount: 128, postCount: 64, isExactMatch: false
         )
         private let page = TiebaPageInfo(
             pageSize: 30, currentPage: 1, totalCount: 1, totalPage: 1, hasMore: false, hasPrevious: false
@@ -303,8 +311,10 @@ enum UITestingFixture {
             viewCount: 10, createdAt: nil, updatedAt: nil, isPinned: false, isGood: false
         )
 
-        init(multiPage: Bool = false) {
+        init(multiPage: Bool = false, emptySearch: Bool = false, searchFailure: Bool = false) {
             self.multiPage = multiPage
+            self.emptySearch = emptySearch
+            self.searchFailure = searchFailure
         }
 
         private func matchesFixtureForumName(_ value: String) -> Bool {
@@ -375,6 +385,72 @@ enum UITestingFixture {
             )
             return TiebaSearchPage(page: page, results: [result])
         }
+
+        func searchForums(_ request: TiebaForumSearchRequest) async throws -> TiebaForumSearchPage {
+            if searchFailure { throw TiebaReadOnlyClientError.emptyContent }
+            if emptySearch {
+                return TiebaForumSearchPage(
+                    exactMatch: nil,
+                    relatedForums: [],
+                    page: TiebaPageInfo(pageSize: request.pageSize, currentPage: request.page, totalCount: 0, totalPage: 1, hasMore: false, hasPrevious: request.page > 1)
+                )
+            }
+            let exactForum = TiebaForumSearchResult(
+                id: forum.id,
+                name: forum.name,
+                avatarURL: forum.avatarURL,
+                slogan: "固定搜索贴吧样本。",
+                memberCount: 256,
+                postCount: 128,
+                isExactMatch: true
+            )
+            return TiebaForumSearchPage(
+                exactMatch: exactForum,
+                relatedForums: [relatedForum],
+                page: TiebaPageInfo(
+                    pageSize: request.pageSize,
+                    currentPage: request.page,
+                    totalCount: 2,
+                    totalPage: 1,
+                    hasMore: false,
+                    hasPrevious: request.page > 1
+                )
+            )
+        }
+
+        func searchThreads(_ request: TiebaThreadSearchRequest) async throws -> TiebaThreadSearchPage {
+            if searchFailure { throw TiebaReadOnlyClientError.emptyContent }
+            if let forumName = request.forumName,
+               !matchesFixtureForumName(forumName) {
+                throw TiebaReadOnlyClientError.emptyContent
+            }
+            if emptySearch {
+                return TiebaThreadSearchPage(
+                    page: TiebaPageInfo(pageSize: request.pageSize, currentPage: request.page, totalCount: 0, totalPage: 1, hasMore: false, hasPrevious: request.page > 1),
+                    results: []
+                )
+            }
+            let result = TiebaThreadSearchResult(
+                threadID: thread.id,
+                postID: 20_260_702,
+                forumID: forum.id,
+                forumName: forum.name,
+                title: thread.title,
+                text: "固定搜索结果内容。",
+                authorName: "搜索用户",
+                createdAt: nil
+            )
+            let responsePage = TiebaPageInfo(
+                pageSize: request.pageSize,
+                currentPage: request.page,
+                totalCount: request.page == 1 ? 1 : 0,
+                totalPage: 1,
+                hasMore: false,
+                hasPrevious: request.page > 1
+            )
+            return TiebaThreadSearchPage(page: responsePage, results: request.page == 1 ? [result] : [])
+        }
+
         func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] { [] }
         func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage { .init(page: request.page, threads: [], hasMore: false) }
     }

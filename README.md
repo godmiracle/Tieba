@@ -9,7 +9,8 @@
 ### 首页
 
 - 推荐帖子和热榜切换。
-- 首页顶部搜索贴吧，并支持进入贴吧后搜索吧内帖子。
+- 首页顶部支持综合搜索、贴吧/相关贴吧搜索和帖子搜索；进入贴吧后默认限定吧内帖子。
+- 暂不接入“吧人”和“直播”搜索，避免在官方协议未验证前伪造结果。
 - 话题筛选、下拉刷新和推荐流分页。
 - 原生帖子详情、图片/文本内容展示。
 
@@ -66,7 +67,8 @@ Tieba/
     ├── ThreadReading/                # 原生帖子详情和阅读器
     ├── ProfileLibrary/               # 收藏、浏览记录和“我的”页面
     ├── ReadingTheme/                 # 阅读主题
-    └── Recommendations/              # 贴吧推荐
+    ├── Recommendations/              # 贴吧推荐
+    └── Search/                        # 综合、贴吧和帖子搜索
 
 TiebaTests/                           # Swift Testing 单元测试和模型测试
 TiebaUITests/                         # XCTest UI 测试
@@ -175,6 +177,8 @@ Debug 构建支持本地 Fixture，不访问真实账户或生产网络数据。
 | `-ui-testing-account-expired` | 模拟账户会话过期 |
 | `-ui-testing-account-unavailable` | 模拟官方登录配置不可用 |
 | `-ui-testing-recommendation-transient-failure` | 模拟推荐请求首次失败 |
+| `-ui-testing-search-empty` | 模拟综合搜索的贴吧和帖子空结果 |
+| `-ui-testing-search-failure` | 模拟综合搜索的贴吧和帖子失败结果 |
 | `-ui-testing-reset-reading-theme` | 清理测试用阅读主题偏好 |
 
 这些 Fixture 仅用于 Debug 测试，Release 构建始终使用真实的 `AppRootView`。

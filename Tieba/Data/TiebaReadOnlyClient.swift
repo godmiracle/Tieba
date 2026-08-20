@@ -6,6 +6,8 @@ enum TiebaReadOnlyEndpoint: Equatable, Sendable {
     case posts(TiebaPostPageRequest)
     case comments(TiebaCommentPageRequest)
     case search(TiebaSearchRequest)
+    case forumSearch(TiebaForumSearchRequest)
+    case threadSearch(TiebaThreadSearchRequest)
     case forumRecommendations
     /// A diagnostic-only request used to establish whether the anonymous
     /// personalized-post protocol is usable before a feed is connected.
@@ -79,6 +81,14 @@ struct URLSessionTiebaReadOnlyClient: TiebaReadOnlyServing {
         try await send(.search(request))
     }
 
+    func searchForums(_ request: TiebaForumSearchRequest) async throws -> TiebaForumSearchPage {
+        try await send(.forumSearch(request))
+    }
+
+    func searchThreads(_ request: TiebaThreadSearchRequest) async throws -> TiebaThreadSearchPage {
+        try await send(.threadSearch(request))
+    }
+
     func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] {
         try await send(.forumRecommendations)
     }
@@ -134,6 +144,16 @@ struct URLSessionTiebaReadOnlyClient: TiebaReadOnlyServing {
                 throw TiebaReadOnlyClientError.invalidResponse
             }
             return value
+        case let .forumSearch(request):
+            guard let value = try decoder.decodeForumSearchPage(from: decodedData, requestedPage: request.page) as? Response else {
+                throw TiebaReadOnlyClientError.invalidResponse
+            }
+            return value
+        case let .threadSearch(request):
+            guard let value = try decoder.decodeThreadSearchPage(from: decodedData, requestedPage: request.page) as? Response else {
+                throw TiebaReadOnlyClientError.invalidResponse
+            }
+            return value
         case .forumRecommendations:
             guard let value = try decoder.decodeForumRecommendations(from: decodedData) as? Response else {
                 throw TiebaReadOnlyClientError.invalidResponse
@@ -162,6 +182,11 @@ struct MockTiebaReadOnlyService: TiebaReadOnlyServing {
     var postPage: TiebaPostPage
     var commentPage: TiebaCommentPage
     var searchPage: TiebaSearchPage
+    var forumSearchPage: TiebaForumSearchPage? = nil
+    var threadSearchPage: TiebaThreadSearchPage? = nil
+    var threadSearchPages: [Int: TiebaThreadSearchPage]? = nil
+    var forumSearchError: Error? = nil
+    var threadSearchError: Error? = nil
     var forumRecommendations: [TiebaRecommendedForum] = []
     var error: Error?
     var personalizedPostPage = TiebaPersonalizedPostPage(page: 1, threads: [], hasMore: false)
@@ -189,6 +214,33 @@ struct MockTiebaReadOnlyService: TiebaReadOnlyServing {
     func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage {
         if let error { throw error }
         return searchPage
+    }
+
+    func searchForums(_ request: TiebaForumSearchRequest) async throws -> TiebaForumSearchPage {
+        if let error { throw error }
+        if let forumSearchError { throw forumSearchError }
+        return forumSearchPage ?? .init(exactMatch: nil, relatedForums: [], page: searchPage.page)
+    }
+
+    func searchThreads(_ request: TiebaThreadSearchRequest) async throws -> TiebaThreadSearchPage {
+        if let error { throw error }
+        if let threadSearchError { throw threadSearchError }
+        if let page = threadSearchPages?[request.page] { return page }
+        return threadSearchPage ?? .init(
+            page: searchPage.page,
+            results: searchPage.results.map { result in
+                TiebaThreadSearchResult(
+                    threadID: result.threadID,
+                    postID: result.postID,
+                    forumID: nil,
+                    forumName: result.forumName,
+                    title: result.title,
+                    text: result.text,
+                    authorName: result.authorName,
+                    createdAt: result.createdAt
+                )
+            }
+        )
     }
 
     func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] {

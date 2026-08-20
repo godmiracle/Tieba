@@ -6,6 +6,8 @@ protocol TiebaReadOnlyServing: Sendable {
     func fetchPosts(_ request: TiebaPostPageRequest) async throws -> TiebaPostPage
     func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage
     func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage
+    func searchForums(_ request: TiebaForumSearchRequest) async throws -> TiebaForumSearchPage
+    func searchThreads(_ request: TiebaThreadSearchRequest) async throws -> TiebaThreadSearchPage
     func fetchForumRecommendations() async throws -> [TiebaRecommendedForum]
     func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage
 }
@@ -46,6 +48,19 @@ struct TiebaSearchRequest: Equatable, Sendable {
     let pageSize: Int
     let kind: SearchKind
     let onlyThread: Bool
+}
+
+struct TiebaForumSearchRequest: Equatable, Sendable {
+    let query: String
+    let page: Int
+    let pageSize: Int
+}
+
+struct TiebaThreadSearchRequest: Equatable, Sendable {
+    let query: String
+    let forumName: String?
+    let page: Int
+    let pageSize: Int
 }
 
 
@@ -167,6 +182,74 @@ struct TiebaSearchResult: Identifiable, Equatable, Sendable {
     let authorName: String
     let isComment: Bool
     let createdAt: Date?
+}
+
+struct TiebaForumSearchPage: Equatable, Sendable {
+    let exactMatch: TiebaForumSearchResult?
+    let relatedForums: [TiebaForumSearchResult]
+    let page: TiebaPageInfo
+}
+
+struct TiebaForumSearchResult: Identifiable, Equatable, Sendable {
+    let id: Int64
+    let name: String
+    let avatarURL: URL?
+    let slogan: String
+    let memberCount: Int
+    let postCount: Int
+    let isExactMatch: Bool
+}
+
+struct TiebaThreadSearchPage: Equatable, Sendable {
+    let page: TiebaPageInfo
+    let results: [TiebaThreadSearchResult]
+}
+
+struct TiebaThreadSearchResult: Identifiable, Equatable, Sendable {
+    let threadID: Int64
+    let postID: Int64
+    let forumID: Int64?
+    let forumName: String
+    let title: String
+    let text: String
+    let authorName: String
+    let createdAt: Date?
+
+    var id: String {
+        "thread:\(threadID):post:\(postID):forum:\(forumID ?? 0)"
+    }
+}
+
+extension TiebaReadOnlyServing {
+    func searchForums(_ request: TiebaForumSearchRequest) async throws -> TiebaForumSearchPage {
+        throw TiebaReadOnlyClientError.emptyContent
+    }
+
+    func searchThreads(_ request: TiebaThreadSearchRequest) async throws -> TiebaThreadSearchPage {
+        let page = try await search(.init(
+            forumName: request.forumName ?? "",
+            query: request.query,
+            page: request.page,
+            pageSize: request.pageSize,
+            kind: .all,
+            onlyThread: false
+        ))
+        return TiebaThreadSearchPage(
+            page: page.page,
+            results: page.results.map { result in
+                TiebaThreadSearchResult(
+                    threadID: result.threadID,
+                    postID: result.postID,
+                    forumID: nil,
+                    forumName: result.forumName,
+                    title: result.title,
+                    text: result.text,
+                    authorName: result.authorName,
+                    createdAt: result.createdAt
+                )
+            }
+        )
+    }
 }
 
 struct PersonalizedPostPageRequest: Equatable, Sendable {

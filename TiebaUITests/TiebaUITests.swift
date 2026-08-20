@@ -85,6 +85,25 @@ final class TiebaUITests: XCTestCase {
         query.typeText("fixture")
         app.buttons["search-submit"].tap()
 
+        XCTAssertTrue(
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == %@", "search-post-section"))
+                .firstMatch.waitForExistence(timeout: 5),
+            "综合搜索没有显示帖子分区"
+        )
+        XCTAssertTrue(
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == %@", "search-result-20260702"))
+                .firstMatch.waitForExistence(timeout: 5),
+            "综合搜索没有显示帖子结果"
+        )
+        XCTAssertTrue(
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == %@", "search-related-forum-2"))
+                .firstMatch.waitForExistence(timeout: 5),
+            "综合搜索没有显示相关贴吧"
+        )
+
         let forumResult = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == %@", "search-forum-result-1"))
             .firstMatch
@@ -100,6 +119,46 @@ final class TiebaUITests: XCTestCase {
     }
 
     @MainActor
+    func testSearchModeSwitchWithExistingQueryReloadsSelectedSection() throws {
+        let app = launchFixtureApp()
+
+        let searchEntry = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "home-search-entry"))
+            .firstMatch
+        XCTAssertTrue(searchEntry.waitForExistence(timeout: 5), "首页未显示搜索入口")
+        searchEntry.tap()
+
+        let query = app.textFields["search-query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 5), "搜索页未显示关键词输入框")
+        query.tap()
+        query.typeText("fixture")
+        app.buttons["search-submit"].tap()
+
+        XCTAssertTrue(
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == %@", "search-forum-result-1"))
+                .firstMatch.waitForExistence(timeout: 5),
+            "综合搜索没有显示贴吧结果"
+        )
+
+        app.buttons["search-mode-forums"].tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == %@", "search-forum-result-1"))
+                .firstMatch.waitForExistence(timeout: 5),
+            "切换到贴吧后没有重新请求或显示贴吧结果"
+        )
+
+        app.buttons["search-mode-posts"].tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == %@", "search-result-20260702"))
+                .firstMatch.waitForExistence(timeout: 5),
+            "切换到帖子后没有重新请求或显示帖子结果"
+        )
+    }
+
+    @MainActor
     func testSearchPostsOpensNativeThreadDetail() throws {
         let app = launchFixtureApp()
 
@@ -109,9 +168,9 @@ final class TiebaUITests: XCTestCase {
         XCTAssertTrue(searchEntry.waitForExistence(timeout: 5), "首页未显示搜索入口")
         searchEntry.tap()
 
-        let kind = app.segmentedControls["search-kind"]
-        XCTAssertTrue(kind.waitForExistence(timeout: 5), "搜索页未显示搜索类型切换")
-        kind.buttons["帖子"].tap()
+        let postsMode = app.buttons["search-mode-posts"]
+        XCTAssertTrue(postsMode.waitForExistence(timeout: 5), "搜索页未显示帖子搜索切换")
+        postsMode.tap()
 
         let forumName = app.textFields["search-forum-name"]
         let query = app.textFields["search-query"]
@@ -135,6 +194,42 @@ final class TiebaUITests: XCTestCase {
                 .firstMatch.waitForExistence(timeout: 5),
             "帖子搜索结果未进入原生帖子详情"
         )
+    }
+
+    @MainActor
+    func testSearchEmptyFixtureShowsIndependentEmptySections() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-search-empty"])
+
+        let searchEntry = app.buttons["home-search-entry"]
+        XCTAssertTrue(searchEntry.waitForExistence(timeout: 5), "首页未显示搜索入口")
+        searchEntry.tap()
+        let query = app.textFields["search-query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 5), "搜索页未显示关键词输入框")
+        query.tap()
+        query.typeText("empty")
+        app.buttons["search-submit"].tap()
+
+        XCTAssertTrue(app.staticTexts["没有找到相关贴吧。"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["没有找到相关帖子。"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testSearchFailureFixtureShowsRetryForBothSections() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-search-failure"])
+
+        let searchEntry = app.buttons["home-search-entry"]
+        XCTAssertTrue(searchEntry.waitForExistence(timeout: 5), "首页未显示搜索入口")
+        searchEntry.tap()
+        let query = app.textFields["search-query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 5), "搜索页未显示关键词输入框")
+        query.tap()
+        query.typeText("failure")
+        app.buttons["search-submit"].tap()
+
+        XCTAssertTrue(app.staticTexts["贴吧搜索失败，请稍后重试。"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["帖子搜索失败，请稍后重试。"].waitForExistence(timeout: 5))
+        let retryButtons = app.buttons.matching(NSPredicate(format: "label == %@", "重试"))
+        XCTAssertGreaterThanOrEqual(retryButtons.count, 2, "两个搜索分区都应提供重试操作")
     }
 
     @MainActor
