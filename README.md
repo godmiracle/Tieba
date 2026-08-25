@@ -126,9 +126,16 @@ xcrun devicectl device process launch \
 
 ### GitHub Actions 未签名 IPA
 
-`.github/workflows/ios-unsigned.yml` 会在推送到任意分支或手动触发时，使用 macOS 上的 Xcode 27 构建 Release archive，并关闭代码签名后打包为 `Tieba-unsigned.ipa`。IPA 和 `SHA256SUMS` 会作为 GitHub Actions Artifact 上传，保留 14 天。
+`.github/workflows/ios-unsigned.yml` 会在推送到任意分支或手动触发时，使用 macOS 上的 Xcode 27 构建 Release archive，并关闭代码签名后打包为 `tieba_版本号.ipa`，例如 `tieba_1.1.ipa`。IPA 和 `SHA256SUMS` 会作为 GitHub Actions Artifact 上传，保留 14 天。
 
-该 IPA 没有 Apple 签名，不能直接安装到 iPhone，也不会发布到 GitHub Release、TestFlight 或 App Store。要生成可安装或可分发的 IPA，需要另外配置 Apple Developer 证书、provisioning profile 和 CI Secrets。
+推送 `v*` 标签时，workflow 还会自动创建或更新对应的 GitHub Release，并上传同名 IPA 和 `SHA256SUMS`。例如：
+
+```bash
+git tag v1.1
+git push origin v1.1
+```
+
+该 IPA 没有 Apple 签名，不能直接安装到 iPhone、TestFlight 或 App Store。GitHub Release 只是文件发布位置，不代表 IPA 已签名。要生成可安装或可分发的 IPA，需要另外配置 Apple Developer 证书、provisioning profile 和 CI Secrets。
 
 ### 版本管理
 

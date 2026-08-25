@@ -5,6 +5,8 @@ on:
   push:
     branches:
       - '**'
+    tags:
+      - 'v*'
 
 permissions:
   contents: read
@@ -12,6 +14,9 @@ permissions:
 jobs:
   build-unsigned-ipa:
     runs-on: xcode-27
+    outputs:
+      artifact_name: ${{ steps.package.outputs.artifact_name }}
+      version: ${{ steps.package.outputs.version }}
 
     steps:
       - name: Checkout
@@ -55,25 +60,92 @@ jobs:
             exit 1
           fi
 
+      - name: Package unsigned IPA
+        id: package
+        run: |
+          set -euo pipefail
+
+          archive_path="$RUNNER_TEMP/Tieba.xcarchive"
+          app_path="$archive_path/Products/Applications/Tieba.app"
           output_dir="$RUNNER_TEMP/TiebaUnsignedIPA"
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app_path/Info.plist" | tr -d '\r\n')"
+          ipa_name="tieba_${version}.ipa"
+          artifact_name="Tieba-unsigned-ipa-${version}-${GITHUB_RUN_NUMBER}"
+
+          case "$version" in
+            ''|*[!0-9.]*)
+              echo "Unexpected app version: $version" >&2
+              exit 1
+              ;;
+          esac
+
           mkdir -p "$output_dir/Payload"
           cp -R "$app_path" "$output_dir/Payload/Tieba.app"
 
           (
             cd "$output_dir"
-            ditto -c -k --sequesterRsrc --keepParent Payload Tieba-unsigned.ipa
-            shasum -a 256 Tieba-unsigned.ipa > SHA256SUMS
+            ditto -c -k --sequesterRsrc --keepParent Payload "$ipa_name"
+            shasum -a 256 "$ipa_name" > SHA256SUMS
           )
 
-          unzip -l "$output_dir/Tieba-unsigned.ipa" | sed -n '1,12p'
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "ipa_name=$ipa_name" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=$artifact_name" >> "$GITHUB_OUTPUT"
+
+          unzip -l "$output_dir/$ipa_name" | sed -n '1,12p'
           cat "$output_dir/SHA256SUMS"
 
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Tieba-unsigned-ipa-${{ github.run_number }}
+          name: ${{ steps.package.outputs.artifact_name }}
           path: |
-            ${{ runner.temp }}/TiebaUnsignedIPA/Tieba-unsigned.ipa
+            ${{ runner.temp }}/TiebaUnsignedIPA/${{ steps.package.outputs.ipa_name }}
             ${{ runner.temp }}/TiebaUnsignedIPA/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-unsigned-ipa
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download unsigned IPA artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build-unsigned-ipa.outputs.artifact_name }}
+          path: release-assets
+
+      - name: Verify checksum
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum -c SHA256SUMS
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          ipa_path="$(find release-assets -maxdepth 1 -type f -name 'tieba_*.ipa' -print -quit)"
+          test -n "$ipa_path"
+
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber \
+              "$ipa_path" \
+              release-assets/SHA256SUMS
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "Tieba $GITHUB_REF_NAME" \
+              --generate-notes \
+              "$ipa_path" \
+              release-assets/SHA256SUMS
+          fi
