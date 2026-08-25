@@ -1,0 +1,79 @@
+name: iOS Unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - '**'
+
+permissions:
+  contents: read
+
+jobs:
+  build-unsigned-ipa:
+    runs-on: xcode-27
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Resolve Swift packages
+        run: |
+          xcodebuild \
+            -project Tieba.xcodeproj \
+            -scheme Tieba \
+            -resolvePackageDependencies \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/TiebaSourcePackages"
+
+      - name: Archive without code signing
+        run: |
+          set -euo pipefail
+
+          archive_path="$RUNNER_TEMP/Tieba.xcarchive"
+
+          xcodebuild archive \
+            -project Tieba.xcodeproj \
+            -scheme Tieba \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$archive_path" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/TiebaSourcePackages" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+          app_path="$archive_path/Products/Applications/Tieba.app"
+          test -d "$app_path"
+
+          if codesign -dvv "$app_path" >/dev/null 2>&1; then
+            echo 'The archived app is unexpectedly code signed.' >&2
+            exit 1
+          fi
+
+          output_dir="$RUNNER_TEMP/TiebaUnsignedIPA"
+          mkdir -p "$output_dir/Payload"
+          cp -R "$app_path" "$output_dir/Payload/Tieba.app"
+
+          (
+            cd "$output_dir"
+            ditto -c -k --sequesterRsrc --keepParent Payload Tieba-unsigned.ipa
+            shasum -a 256 Tieba-unsigned.ipa > SHA256SUMS
+          )
+
+          unzip -l "$output_dir/Tieba-unsigned.ipa" | sed -n '1,12p'
+          cat "$output_dir/SHA256SUMS"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tieba-unsigned-ipa-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/TiebaUnsignedIPA/Tieba-unsigned.ipa
+            ${{ runner.temp }}/TiebaUnsignedIPA/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
