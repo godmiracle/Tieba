@@ -528,10 +528,9 @@ private struct ThreadRow: View {
                 Text(thread.authorName)
                     .lineLimit(1)
                 Spacer()
-                Label(
-                    thread.agreeCount.formatted(.number.notation(.compactName)),
-                    systemImage: "hand.thumbsup"
-                )
+                if let agreeCount = thread.agreeCount {
+                    Label(agreeCount.formatted(.number.notation(.compactName)), systemImage: "hand.thumbsup")
+                }
                 Label(
                     thread.replyCount.formatted(.number.notation(.compactName)),
                     systemImage: "bubble"

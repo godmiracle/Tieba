@@ -9,7 +9,10 @@ struct LocalThreadSnapshot: Codable, Hashable, Sendable {
     let authorName: String
     let avatarURL: URL?
     let replyCount: Int
+    // Keep the v1 numeric storage field readable by earlier builds. The
+    // optional provenance bit distinguishes an unavailable count from zero.
     let agreeCount: Int
+    let agreeCountKnown: Bool?
     let createdAt: Date?
 
     init(thread: ThreadSummary) {
@@ -20,7 +23,8 @@ struct LocalThreadSnapshot: Codable, Hashable, Sendable {
         authorName = thread.authorName
         avatarURL = thread.avatarURL
         replyCount = thread.replyCount
-        agreeCount = thread.agreeCount
+        agreeCount = thread.agreeCount ?? 0
+        agreeCountKnown = thread.agreeCount == nil ? false : nil
         createdAt = thread.createdAt
     }
 
@@ -28,7 +32,7 @@ struct LocalThreadSnapshot: Codable, Hashable, Sendable {
         ThreadSummary(
             id: id, forumName: forumName, title: title, summary: summary,
             authorName: authorName, avatarURL: avatarURL, replyCount: replyCount,
-            agreeCount: agreeCount, createdAt: createdAt
+            agreeCount: agreeCountKnown == false ? nil : agreeCount, createdAt: createdAt
         )
     }
 }

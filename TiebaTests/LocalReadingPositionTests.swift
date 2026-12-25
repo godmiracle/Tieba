@@ -219,6 +219,56 @@ struct LocalReadingPositionTests {
         #expect(store.position(for: 100, kind: .automatic) == saved)
     }
 
+    @Test
+    func publicLinkOpensOnlyVerifiedAnonymousPageWithoutSecondFetch() async throws {
+        let service = ResumeDetailService(pages: [1: makePage(1, posts: [post(10, floor: 1)])])
+        let model = PublicThreadLinkModel(service: service, positionStore: LocalReadingPositionStore())
+        model.submit("https://tieba.baidu.com/p/100?share=fixture&pid=99#floor")
+        await model.load(revision: model.revision)
+        let reader = try #require(model.reader)
+        #expect(model.state == .ready)
+        #expect(reader.summary.id == 100)
+        #expect(reader.summary.agreeCount == nil)
+        #expect(reader.favoritePostID == 10)
+        #expect(service.requests == [.init(threadID: 100, page: 1, pageSize: 30, onlyThreadAuthor: false)])
+        await reader.loadIfNeeded()
+        #expect(service.requests.count == 1)
+        let visited = try #require(reader.consumeSuccessfulVisit())
+        #expect(visited.id == 100 && visited.title == summary.title)
+        let snapshot = LocalThreadSnapshot(thread: visited)
+        let encoded = try JSONEncoder().encode(snapshot)
+        let legacyJSON = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(legacyJSON["agreeCount"] is NSNumber) // v1 field stays readable
+        #expect(try JSONDecoder().decode(LocalThreadSnapshot.self, from: encoded).threadSummary.agreeCount == nil)
+        #expect(reader.consumeSuccessfulVisit() == nil)
+
+        model.submit("https://tieba.baidu.com/p/101") // response still describes 100
+        await model.load(revision: model.revision)
+        #expect(model.reader == nil)
+        if case .failed = model.state {} else { Issue.record("Mismatched link accepted") }
+
+        model.submit("https://other.invalid/p/100")
+        let requestsBeforeInvalid = service.requests.count
+        await model.load(revision: model.revision)
+        #expect(service.requests.count == requestsBeforeInvalid)
+    }
+
+    @Test
+    func publicLinkCancelledLateResponseCannotOpenReader() async {
+        let service = ResumeDetailService(pages: [1: makePage(1, posts: [post(10, floor: 1)])])
+        service.suspendPage = 1
+        let model = PublicThreadLinkModel(service: service, positionStore: LocalReadingPositionStore())
+        model.submit("https://tieba.baidu.com/p/100")
+        let revision = model.revision
+        let pending = Task { await model.load(revision: revision) }
+        await service.waitForSuspendedRequest()
+        model.cancel()
+        service.finishSuspendedRequest(with: makePage(1, posts: [post(10, floor: 1)]))
+        await pending.value
+        #expect(model.reader == nil)
+        #expect(model.state == .idle)
+    }
+
     private var summary: ThreadSummary {
         .init(id: 100, forumName: "测试", title: "本机测试帖", summary: "", authorName: "",
               avatarURL: nil, replyCount: 150, agreeCount: 0, createdAt: .now)

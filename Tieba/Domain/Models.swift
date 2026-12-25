@@ -23,7 +23,7 @@ struct ThreadSummary: Identifiable, Hashable, Sendable {
     let authorID: Int64?
     let avatarURL: URL?
     let replyCount: Int
-    let agreeCount: Int
+    let agreeCount: Int?
     let createdAt: Date?
     let updatedAt: Date?
     let listMedia: ThreadListMedia
@@ -38,7 +38,7 @@ struct ThreadSummary: Identifiable, Hashable, Sendable {
         authorID: Int64? = nil,
         avatarURL: URL?,
         replyCount: Int,
-        agreeCount: Int,
+        agreeCount: Int?,
         createdAt: Date?,
         updatedAt: Date? = nil,
         listMedia: ThreadListMedia = .init()

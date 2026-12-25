@@ -37,6 +37,7 @@ final class NativeThreadDetailModel {
     private let service: any TiebaReadOnlyServing
     private let pageSize = 30
     private var hasLoaded = false
+    private var isVerifiedLinkEntry = false
     private var hasRecordedSuccessfulVisit = false
     private var currentPage = 0
     private var requestGeneration = 0
@@ -60,6 +61,27 @@ final class NativeThreadDetailModel {
         self.automaticDebounce = automaticDebounce
         self.readingPosition = store.position(for: thread.id)
         self.automaticReadingPosition = store.position(for: thread.id, kind: .automatic)
+    }
+
+    /// Link entry can use a single verified anonymous first-page response,
+    /// never a fabricated placeholder ThreadSummary or a duplicate request.
+    convenience init?(publicRoute: PublicTiebaThreadRoute, firstPage page: TiebaPostPage,
+                      service: any TiebaReadOnlyServing, positionStore: LocalReadingPositionStore) {
+        guard let detail = page.thread, detail.id == publicRoute.threadID,
+              page.page.currentPage == 1,
+              !detail.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              page.posts.allSatisfy({ $0.id > 0 && ($0.threadID == 0 || $0.threadID == publicRoute.threadID) })
+        else { return nil }
+        let summary = ThreadSummary(id: detail.id,
+            forumName: detail.forumName.isEmpty ? (page.forum?.name ?? "") : detail.forumName,
+            forumID: detail.forumID > 0 ? detail.forumID : nil,
+            title: detail.title, summary: detail.summary, authorName: detail.authorName,
+            authorID: detail.authorID, avatarURL: nil, replyCount: detail.replyCount,
+            agreeCount: nil, createdAt: detail.createdAt, updatedAt: detail.updatedAt, listMedia: detail.listMedia)
+        self.init(thread: summary, service: service, positionStore: positionStore)
+        isVerifiedLinkEntry = true
+        acceptFirstPage(page)
+        hasLoaded = true
     }
 
     var title: String {
@@ -202,7 +224,7 @@ final class NativeThreadDetailModel {
             thread = page.thread
             currentPage = position.page
             startsAfterFirstPage = position.page > 1
-            if position.page == 1 { favoritePostID = posts.first?.id }
+            if position.page == 1 { favoritePostID = confirmedOriginalPostID }
             hasMore = Self.shouldLoadMore(page: page, requestedPage: position.page, receivedNewPostCount: posts.count)
             appendError = nil
             return position.postID
@@ -272,20 +294,7 @@ final class NativeThreadDetailModel {
                 onlyThreadAuthor: false
             ))
             guard generation == requestGeneration else { return }
-            thread = page.thread
-            posts = Self.uniqueSortedPosts(page.posts)
-            confirmedPages = [:]
-            recordConfirmedPages(page, requestedPage: 1)
-            automaticWindowConfirmed = !Task.isCancelled && !confirmedPages.isEmpty
-            startsAfterFirstPage = false
-            favoritePostID = posts.first?.id
-            currentPage = Self.resolvedPage(in: page, requestedPage: 1)
-            hasMore = Self.shouldLoadMore(
-                page: page,
-                requestedPage: 1,
-                receivedNewPostCount: posts.count
-            )
-            state = page.posts.isEmpty ? .empty : .loaded
+            acceptFirstPage(page)
         } catch {
             guard generation == requestGeneration else { return }
             if posts.isEmpty {
@@ -296,6 +305,29 @@ final class NativeThreadDetailModel {
                 state = .loaded
             }
         }
+    }
+
+    private var confirmedOriginalPostID: Int64? {
+        // The newly introduced link route must never invent an original
+        // favorite target. Preserve the already-established normal reader
+        // behavior for list-originated threads, whose API contract is unchanged.
+        if isVerifiedLinkEntry {
+            return posts.first(where: { $0.floor == 1 && confirmedPages[$0.id] == 1 })?.id
+        }
+        return posts.first?.id
+    }
+
+    private func acceptFirstPage(_ page: TiebaPostPage) {
+        thread = page.thread
+        posts = Self.uniqueSortedPosts(page.posts)
+        confirmedPages = [:]
+        recordConfirmedPages(page, requestedPage: 1)
+        automaticWindowConfirmed = !Task.isCancelled && !confirmedPages.isEmpty
+        startsAfterFirstPage = false
+        favoritePostID = confirmedOriginalPostID
+        currentPage = Self.resolvedPage(in: page, requestedPage: 1)
+        hasMore = Self.shouldLoadMore(page: page, requestedPage: 1, receivedNewPostCount: posts.count)
+        state = page.posts.isEmpty ? .empty : .loaded
     }
 
     func loadMore() async {

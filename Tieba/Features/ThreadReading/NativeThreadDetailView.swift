@@ -44,12 +44,14 @@ struct NativeThreadDetailView: View {
         self.accountGeneration = accountGeneration
     }
 
-    init(model: NativeThreadDetailModel, library: LocalProfileLibraryModel) {
+    init(model: NativeThreadDetailModel, library: LocalProfileLibraryModel,
+         loginModel: AccountLoginModel? = nil, favoritesModel: AuthenticatedFavoritesModel? = nil,
+         accountGeneration: Int? = nil) {
         _model = State(initialValue: model)
         self.library = library
-        self.loginModel = nil
-        self.favoritesModel = nil
-        self.accountGeneration = nil
+        self.loginModel = loginModel
+        self.favoritesModel = favoritesModel
+        self.accountGeneration = accountGeneration
     }
 
     var body: some View {

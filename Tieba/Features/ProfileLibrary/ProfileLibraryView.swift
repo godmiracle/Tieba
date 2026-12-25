@@ -37,6 +37,13 @@ struct ProfileLibraryView: View {
                 if let profileModel, let accountGeneration { AuthenticatedProfileHeader(model: profileModel, generation: accountGeneration) }
                 Section("本机资料") {
                     NavigationLink {
+                        PublicThreadLinkView(library: library, service: detailService,
+                            loginModel: loginModel, favoritesModel: favoritesModel, accountGeneration: accountGeneration)
+                    } label: {
+                        Label("打开帖子链接", systemImage: "link")
+                    }
+                    .accessibilityIdentifier("profile-public-link-entry")
+                    NavigationLink {
                         ProfileFavoritesView(
                             model: favoritesModel,
                             generation: accountGeneration,
@@ -434,7 +441,7 @@ private struct ProfileLibraryThreadRow: View {
             Text(thread.title).font(.headline).foregroundStyle(palette.primaryText).lineLimit(2)
             if !thread.summary.isEmpty { Text(thread.summary).font(.subheadline).foregroundStyle(palette.secondaryText).lineLimit(2) }
             HStack {
-                Text(thread.forumName + "吧")
+                if !thread.forumName.isEmpty { Text(thread.forumName + "吧") }
                 Spacer()
                 TiebaTimestampText(date: timestamp, kind: kind)
             }
