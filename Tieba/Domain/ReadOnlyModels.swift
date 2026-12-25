@@ -132,6 +132,7 @@ struct TiebaReadOnlyThread: Identifiable, Equatable, Sendable {
     let isPinned: Bool
     let isGood: Bool
     var authorID: Int64? = nil
+    var listMedia: ThreadListMedia = .init()
 }
 
 struct TiebaPostPage: Equatable, Sendable {

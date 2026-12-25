@@ -56,3 +56,10 @@
 - 首页、吧内、搜索、主帖、楼层、楼中楼复用同一纯 formatter。吧内最新回复只用真实 updatedAt/字段7，最新发布和精华只用 createdAt/字段45；搜索命中的回复时间不会成为主帖发布时间。移除原先用更新时间、当前时间、1970 或收藏/消息时间冒充主帖发布时间的路径。旧历史 Codable 可选日期向后兼容，仍显示真实浏览记录时间；收藏 last_time 只作记录时间、消息只显示真实来源时间，无值则省略。不改账号网络/写入、排序或阅读位置。
 - iPhone 15 Pro 最终精确 code/test tree `1332ef085821cb8291481c5c7592a30eda9a9520`：完整 177/177 单测（33 suites，四项新增覆盖边界、跨日/跨年/DST/未来/缺失和旧历史迁移）、2/2 实际入口 Mock UI（19.393s 最新回复/最新发布的日期语义，14.089s 首页→详情→楼中楼→返回），TEST EXECUTE SUCCEEDED。T7 独立 xcresult `reading-time-final-001644.xcresult`；未启用模拟器，无真实账号写入。真实搜索/消息页面、VoiceOver读屏及所有区域/日历现场显示未单独验证。
 - 同一源码正常签名 Release BUILD SUCCEEDED、严格 codesign 校验通过，iPhone 15 Pro 原位覆盖安装及正常启动、指定 PID 进程验证成功；Release executable SHA-256 `01470bd79801fa88e5a46ac15600482aa734273b53776c436f71ddc53acebade`。无删除用户资料、无其他设备或正式发布。
+
+2026-12-26（列表媒体预览，候选）
+- 九次既有匿名推荐/FRS 返回 HTTP200/业务码0；验证 ThreadInfo.media(22) type3 的字段3小图、8图库预览、15明确原图，摄影样本41/41原图与第一楼 fragment 25 完全相等；视频、猫、搞笑、摄影15条真实 videoInfo(79) 的2为现有可信 CDN 直链MP4、6为真实封面。具体聚合合同见 [list-media-contract.md](list-media-contract.md)。不推导地址、不重复拼接 fragment、不把未知图冒充原图、不新增每帖详情请求；其他未证来源保持文本列表。
+- 推荐与吧内列表最多三项媒体控件，图片直达完整图库，已有缩放/切换/下拉退出及原图动作继续复用；视频显示真实封面，明确用户点击才触发既有播放器预检/手动播放，关闭保留列表，正文另有导航入口。
+- 真实小图匿名无 Cookie/凭据、拒绝重定向，最多收集2MiB实际响应体（流式上限）、ImageIO首帧降采样420px；缓存配置24MiB/96图预算，同URL并发共享，离屏最后订阅取消流。无真实播放、相册写入或外发。内存、连续快速滚动、线上封面请求/视频流及VoiceOver未作专项真机实测。
+- 时间格式默认使用本地时区的 Gregorian 日历，继续支持注入确定性 Calendar；新增 1 单测。iPhone 15 Pro 对代码树 41dd8a87d854cf426f8c5d6bf1b67c829189baa7 最终执行 181/181 单测（34 suites）及 4/4 入口 Mock UI：吧内21.227s、推荐16.924s 直点第二张显示2/4，视频合成失败回列表、文字才进详情；排序日期17.165s、详情及楼中楼日期13.946s。首轮也181+4通过，随后增加同URL共享/传输取消后全量复验；最终 TEST SUCCEEDED，T7 list-media-final-20261226-002333.xcresult。离线 fixture 无真实媒体/账户网络写入，未启用模拟器。首次执行因本机已安装正式 Xcode 而旧 beta 路径在编译前失败，改用当前 Xcode 后通过。
+- 同一生产源码正常签名 Release BUILD SUCCEEDED、codesign 严格校验通过，iPhone 15 Pro 原位覆盖安装及启动成功，按启动返回 PID 查询确认 Tieba 进程仍运行。Release executable SHA-256 76520da2ffca9891f82fb1cb551d3f435f4463d3448b5d179d656eae61d56901。仅本机测试安装，未改签名配置、未动其它设备、未正式发布。

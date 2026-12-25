@@ -188,20 +188,22 @@ struct ForumThreadsView: View {
                     LocalFilteredRowsNotice(hiddenCount: listing.threads.count - visible.count, allHidden: visible.isEmpty)
                 }
                 ForEach(visible) { thread in
-                    NavigationLink {
-                        NativeThreadDetailView(
-                            thread: thread,
-                            library: library,
-                            service: detailService,
-                            loginModel: loginModel,
-                            favoritesModel: favoritesModel,
-                            accountGeneration: accountGeneration
-                        )
-                    } label: {
-                        ForumThreadRow(thread: thread, category: category)
+                    ThreadListMediaCard(thread: thread) {
+                        NavigationLink {
+                            NativeThreadDetailView(
+                                thread: thread,
+                                library: library,
+                                service: detailService,
+                                loginModel: loginModel,
+                                favoritesModel: favoritesModel,
+                                accountGeneration: accountGeneration
+                            )
+                        } label: {
+                            ForumThreadRow(thread: thread, category: category)
+                        }
+                        .accessibilityIdentifier("forum-thread-row-\(thread.id)")
+                        .contextMenu { LocalFilterThreadMenu(thread: thread, origin: .forum) }
                     }
-                    .accessibilityIdentifier("forum-thread-row-\(thread.id)")
-                    .contextMenu { LocalFilterThreadMenu(thread: thread, origin: .forum) }
                 }
                 if listing.isLoadingMore || listing.isRefreshing {
                     ProgressView().accessibilityLabel(listing.isLoadingMore ? "加载更多帖子" : "正在刷新")
@@ -391,7 +393,7 @@ final class ForumThreadsModel {
             forumID: thread.forumID, title: thread.title, summary: thread.summary,
             authorName: thread.authorName, authorID: thread.authorID,
             avatarURL: nil, replyCount: thread.replyCount,
-            agreeCount: 0, createdAt: thread.createdAt, updatedAt: thread.updatedAt
+            agreeCount: 0, createdAt: thread.createdAt, updatedAt: thread.updatedAt, listMedia: thread.listMedia
         )
     }
 }
