@@ -51,6 +51,17 @@ enum UITestingFixture {
         )
     }
 
+    private static func listMediaFixture() -> ThreadListMedia {
+        let images = (1...4).map { index in
+            let url = URL(string: "https://fixture.invalid/tieba-gallery-\(index).png")!
+            return ThreadListImage(thumbnail: url, galleryPreview: url,
+                                   original: index == 1 ? URL(string: "https://tiebapic.baidu.com/fixture-origin.jpg") : nil)
+        }
+        return .init(images: images, video: .init(
+            playbackURL: URL(string: "https://tb-video.bdstatic.com/fixture.mp4")!,
+            poster: URL(string: "https://fixture.invalid/tieba-gallery-1.png")!))
+    }
+
     private enum FixtureAccountMode: Sendable, Equatable {
         case signedOut
         case restored
@@ -273,6 +284,13 @@ enum UITestingFixture {
         func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage { throw TiebaReadOnlyClientError.emptyContent }
         func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] { [] }
         func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage {
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-list-media") {
+                let row = ThreadSummary(id: 20_269_800, forumName: "推荐测试吧",
+                    title: "UI 测试推荐媒体帖", summary: "固定列表媒体", authorName: "本机用户",
+                    avatarURL: nil, replyCount: 2, agreeCount: 3, createdAt: .now,
+                    listMedia: UITestingFixture.listMediaFixture())
+                return .init(page: request.page, threads: request.page == 1 ? [row] : [], hasMore: false)
+            }
             if ProcessInfo.processInfo.arguments.contains("-ui-testing-local-filters") {
                 let rows = [
                     ThreadSummary(id: 20_269_401, forumName: "过滤测试吧", forumID: 91,
@@ -407,6 +425,14 @@ enum UITestingFixture {
 
         func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage {
             guard matchesFixtureForumName(request.forumName) else { throw TiebaReadOnlyClientError.emptyContent }
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-list-media") {
+                let row = TiebaReadOnlyThread(id: 20_269_801, forumID: 1, forumName: forum.name,
+                    title: "UI 测试吧内媒体帖", summary: "固定吧内媒体", authorName: "本机用户",
+                    replyCount: 1, viewCount: 1, createdAt: nil, updatedAt: nil,
+                    isPinned: false, isGood: request.category == .featured,
+                    listMedia: UITestingFixture.listMediaFixture())
+                return .init(forum: forum, page: page, threads: [row])
+            }
             if ProcessInfo.processInfo.arguments.contains("-ui-testing-local-filters") {
                 let responsePage = TiebaPageInfo(pageSize: 30, currentPage: request.page, totalCount: 2,
                     totalPage: 2, hasMore: request.page == 1, hasPrevious: request.page > 1)

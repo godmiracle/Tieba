@@ -26,6 +26,7 @@ struct ThreadSummary: Identifiable, Hashable, Sendable {
     let agreeCount: Int
     let createdAt: Date?
     let updatedAt: Date?
+    let listMedia: ThreadListMedia
 
     init(
         id: Int64,
@@ -39,7 +40,8 @@ struct ThreadSummary: Identifiable, Hashable, Sendable {
         replyCount: Int,
         agreeCount: Int,
         createdAt: Date?,
-        updatedAt: Date? = nil
+        updatedAt: Date? = nil,
+        listMedia: ThreadListMedia = .init()
     ) {
         self.id = id
         self.forumName = forumName
@@ -53,6 +55,7 @@ struct ThreadSummary: Identifiable, Hashable, Sendable {
         self.agreeCount = agreeCount
         self.createdAt = TiebaReadingTime.validDate(createdAt)
         self.updatedAt = TiebaReadingTime.validDate(updatedAt)
+        self.listMedia = listMedia
     }
 
     var webURL: URL {
@@ -71,7 +74,7 @@ struct ThreadSummary: Identifiable, Hashable, Sendable {
             avatarURL: avatarURL,
             replyCount: replyCount,
             agreeCount: agreeCount,
-            createdAt: createdAt, updatedAt: updatedAt
+            createdAt: createdAt, updatedAt: updatedAt, listMedia: listMedia
         )
     }
 }

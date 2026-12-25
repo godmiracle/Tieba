@@ -238,12 +238,14 @@ struct HotFeedView: View {
                                                         allHidden: visible.isEmpty)
                             }
                             ForEach(visible) { thread in
-                                NavigationLink(value: thread) { ThreadRow(thread: thread) }
-                                    .id(thread.id)
-                                    .accessibilityIdentifier("recommended-thread-row-\(thread.id)")
-                                    .contextMenu {
-                                        LocalFilterThreadMenu(thread: thread, origin: .recommendation)
-                                    }
+                                ThreadListMediaCard(thread: thread) {
+                                    NavigationLink(value: thread) { ThreadRow(thread: thread) }
+                                        .accessibilityIdentifier("recommended-thread-row-\(thread.id)")
+                                        .contextMenu {
+                                            LocalFilterThreadMenu(thread: thread, origin: .recommendation)
+                                        }
+                                }
+                                .id(thread.id)
                             }
                         }
                         if recommendedPostFeed.hasMore {

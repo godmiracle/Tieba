@@ -651,9 +651,10 @@ struct ThreadBoundedImage<Content: View>: View {
     #if DEBUG
     private static func fixture(_ url: URL) -> UIImage? {
         guard ProcessInfo.processInfo.arguments.contains("-ui-testing-gallery-pull") ||
-              ProcessInfo.processInfo.arguments.contains("-ui-testing-gallery-originals"),
+              ProcessInfo.processInfo.arguments.contains("-ui-testing-gallery-originals") ||
+              ProcessInfo.processInfo.arguments.contains("-ui-testing-list-media"),
               ProcessInfo.processInfo.arguments.contains("-ui-testing-fixtures"),
-              url.host == "fixture.invalid", ["/tieba-gallery-1.png", "/tieba-gallery-2.png"].contains(url.path) else { return nil }
+              url.host == "fixture.invalid", ["/tieba-gallery-1.png", "/tieba-gallery-2.png", "/tieba-gallery-3.png", "/tieba-gallery-4.png"].contains(url.path) else { return nil }
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 500))
         return renderer.image { context in
             (url.path.hasSuffix("1.png") ? UIColor.systemBlue : UIColor.systemOrange).setFill()

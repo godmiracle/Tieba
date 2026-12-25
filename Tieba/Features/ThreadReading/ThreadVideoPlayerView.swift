@@ -98,7 +98,8 @@ struct ThreadVideoPlayerView: View {
         do {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-ui-testing-fixtures") &&
-                ProcessInfo.processInfo.arguments.contains("-ui-testing-ordered-media") {
+                (ProcessInfo.processInfo.arguments.contains("-ui-testing-ordered-media") ||
+                 ProcessInfo.processInfo.arguments.contains("-ui-testing-list-media")) {
                 throw ThreadVideoError.unavailable
             }
             #endif

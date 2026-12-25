@@ -143,7 +143,8 @@ private extension TBProtoThreadInfo {
             updatedAt: lastTimeInt > 0 ? Date(timeIntervalSince1970: TimeInterval(lastTimeInt)) : nil,
             isPinned: isTop != 0,
             isGood: isGood != 0,
-            authorID: confirmedPublicAuthorIdentity(row: authorID, embedded: author.id)
+            authorID: confirmedPublicAuthorIdentity(row: authorID, embedded: author.id),
+            listMedia: ThreadListMediaDecoder.decode(media: listMedia, video: listVideo)
         )
     }
 }
@@ -533,6 +534,10 @@ nonisolated struct TBProtoThreadInfo: Equatable, Hashable {
     var createTime: Int32 = 0
     var authorID: Int64 = 0
     var firstPostContent: [TBProtoPbContent] = []
+    // Length-delimited submessages: preserve raw fields for the same tolerant
+    // media parser shared by the personalized envelope.
+    var listMedia: [Data] = []
+    var listVideo: Data?
     var unknownFields = SwiftProtobuf.UnknownStorage()
     init() {}
 }
@@ -863,10 +868,12 @@ nonisolated extension TBProtoThreadInfo: SwiftProtobuf.Message, SwiftProtobuf._M
         9: .same(proto: "is_top"),
         10: .same(proto: "is_good"),
         18: .same(proto: "author"),
+        22: .same(proto: "media"),
         27: .same(proto: "fid"),
         28: .same(proto: "fname"),
         45: .same(proto: "create_time"),
         56: .same(proto: "author_id"),
+        79: .same(proto: "video_info"),
         142: .same(proto: "first_post_content")
     ]
 
@@ -884,10 +891,12 @@ nonisolated extension TBProtoThreadInfo: SwiftProtobuf.Message, SwiftProtobuf._M
                 var value: TBProtoUser? = author
                 try decoder.decodeSingularMessageField(value: &value)
                 author = value ?? TBProtoUser()
+            case 22: try decoder.decodeRepeatedBytesField(value: &listMedia)
             case 27: try decoder.decodeSingularInt64Field(value: &fid)
             case 28: try decoder.decodeSingularStringField(value: &fname)
             case 45: try decoder.decodeSingularInt32Field(value: &createTime)
             case 56: try decoder.decodeSingularInt64Field(value: &authorID)
+            case 79: try decoder.decodeSingularBytesField(value: &listVideo)
             case 142: try decoder.decodeRepeatedMessageField(value: &firstPostContent)
             default: break
             }
@@ -903,10 +912,12 @@ nonisolated extension TBProtoThreadInfo: SwiftProtobuf.Message, SwiftProtobuf._M
         if isTop != 0 { try visitor.visitSingularInt32Field(value: isTop, fieldNumber: 9) }
         if isGood != 0 { try visitor.visitSingularInt32Field(value: isGood, fieldNumber: 10) }
         if author != TBProtoUser() { try visitor.visitSingularMessageField(value: author, fieldNumber: 18) }
+        if !listMedia.isEmpty { try visitor.visitRepeatedBytesField(value: listMedia, fieldNumber: 22) }
         if fid != 0 { try visitor.visitSingularInt64Field(value: fid, fieldNumber: 27) }
         if !fname.isEmpty { try visitor.visitSingularStringField(value: fname, fieldNumber: 28) }
         if createTime != 0 { try visitor.visitSingularInt32Field(value: createTime, fieldNumber: 45) }
         if authorID != 0 { try visitor.visitSingularInt64Field(value: authorID, fieldNumber: 56) }
+        if let listVideo { try visitor.visitSingularBytesField(value: listVideo, fieldNumber: 79) }
         if !firstPostContent.isEmpty { try visitor.visitRepeatedMessageField(value: firstPostContent, fieldNumber: 142) }
         try unknownFields.traverse(visitor: &visitor)
     }
@@ -1291,7 +1302,8 @@ private extension ThreadSummary {
                   replyCount: Int(fields.firstVarint(for: 4) ?? 0),
                   agreeCount: Int(fields.firstVarint(for: 124) ?? 0),
                   createdAt: fields.firstVarint(for: 45).flatMap { TiebaReadingTime.date(fromUnixSeconds: TimeInterval($0)) },
-                  updatedAt: fields.firstVarint(for: 7).flatMap { TiebaReadingTime.date(fromUnixSeconds: TimeInterval($0)) })
+                  updatedAt: fields.firstVarint(for: 7).flatMap { TiebaReadingTime.date(fromUnixSeconds: TimeInterval($0)) },
+                  listMedia: ThreadListMediaDecoder.decode(media: fields.bytes(for: 22), video: fields.bytes(for: 79).last))
     }
 }
 
