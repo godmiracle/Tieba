@@ -9,8 +9,11 @@ struct LocalThreadSnapshot: Codable, Hashable, Sendable {
     let authorName: String
     let avatarURL: URL?
     let replyCount: Int
+    // Keep the v1 numeric storage field readable by earlier builds. The
+    // optional provenance bit distinguishes an unavailable count from zero.
     let agreeCount: Int
-    let createdAt: Date
+    let agreeCountKnown: Bool?
+    let createdAt: Date?
 
     init(thread: ThreadSummary) {
         id = thread.id
@@ -20,7 +23,8 @@ struct LocalThreadSnapshot: Codable, Hashable, Sendable {
         authorName = thread.authorName
         avatarURL = thread.avatarURL
         replyCount = thread.replyCount
-        agreeCount = thread.agreeCount
+        agreeCount = thread.agreeCount ?? 0
+        agreeCountKnown = thread.agreeCount == nil ? false : nil
         createdAt = thread.createdAt
     }
 
@@ -28,7 +32,7 @@ struct LocalThreadSnapshot: Codable, Hashable, Sendable {
         ThreadSummary(
             id: id, forumName: forumName, title: title, summary: summary,
             authorName: authorName, avatarURL: avatarURL, replyCount: replyCount,
-            agreeCount: agreeCount, createdAt: createdAt
+            agreeCount: agreeCountKnown == false ? nil : agreeCount, createdAt: createdAt
         )
     }
 }
@@ -40,8 +44,9 @@ struct LocalBrowsingRecord: Codable, Identifiable, Hashable, Sendable {
 }
 
 protocol LocalProfileLibraryStoring: AnyObject {
+    var isReadOnly: Bool { get }
     func loadBrowsingRecords() -> [LocalBrowsingRecord]
-    func saveBrowsingRecords(_ records: [LocalBrowsingRecord])
+    @discardableResult func saveBrowsingRecords(_ records: [LocalBrowsingRecord]) -> Bool
 }
 
 final class UserDefaultsLocalProfileLibraryStore: LocalProfileLibraryStoring {
@@ -52,27 +57,35 @@ final class UserDefaultsLocalProfileLibraryStore: LocalProfileLibraryStoring {
     private let defaults: UserDefaults
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    private(set) var isReadOnly = false
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
     }
 
     func loadBrowsingRecords() -> [LocalBrowsingRecord] {
-        decode([LocalBrowsingRecord].self, forKey: Key.browsing) ?? []
+        guard let stored = defaults.object(forKey: Key.browsing) else {
+            isReadOnly = false
+            return []
+        }
+        guard let data = stored as? Data,
+              let records = try? decoder.decode([LocalBrowsingRecord].self, from: data),
+              records.allSatisfy({ $0.id > 0 }) else {
+            isReadOnly = true
+            return []
+        }
+        isReadOnly = false
+        return records
     }
 
-    func saveBrowsingRecords(_ records: [LocalBrowsingRecord]) {
-        save(records, forKey: Key.browsing)
-    }
-
-    private func decode<Value: Decodable>(_ type: Value.Type, forKey key: String) -> Value? {
-        guard let data = defaults.data(forKey: key) else { return nil }
-        return try? decoder.decode(Value.self, from: data)
-    }
-
-    private func save<Value: Encodable>(_ value: Value, forKey key: String) {
-        guard let data = try? encoder.encode(value) else { return }
-        defaults.set(data, forKey: key)
+    @discardableResult func saveBrowsingRecords(_ records: [LocalBrowsingRecord]) -> Bool {
+        // A bad snapshot can also appear after this store was opened.
+        guard !isReadOnly else { return false }
+        _ = loadBrowsingRecords()
+        guard !isReadOnly, records.allSatisfy({ $0.id > 0 }),
+              let data = try? encoder.encode(records) else { return false }
+        defaults.set(data, forKey: Key.browsing)
+        return true
     }
 }
 
@@ -83,14 +96,19 @@ final class InMemoryLocalProfileLibraryStore: LocalProfileLibraryStoring {
         self.browsing = browsing
     }
 
+    var isReadOnly: Bool { false }
     func loadBrowsingRecords() -> [LocalBrowsingRecord] { browsing }
-    func saveBrowsingRecords(_ records: [LocalBrowsingRecord]) { browsing = records }
+    @discardableResult func saveBrowsingRecords(_ records: [LocalBrowsingRecord]) -> Bool {
+        browsing = records
+        return true
+    }
 }
 
 @MainActor
 @Observable
 final class LocalProfileLibraryModel {
     private(set) var browsingRecords: [LocalBrowsingRecord]
+    private(set) var isReadOnly = false
 
     private let store: any LocalProfileLibraryStoring
     private let now: () -> Date
@@ -102,27 +120,54 @@ final class LocalProfileLibraryModel {
         now: @escaping () -> Date = { .now }
     ) {
         self.store = store
-        self.historyLimit = historyLimit
+        self.historyLimit = max(1, historyLimit)
         self.now = now
         let loadedBrowsing = store.loadBrowsingRecords()
-        browsingRecords = Self.normalizedBrowsing(loadedBrowsing, limit: historyLimit)
-        if browsingRecords != loadedBrowsing { store.saveBrowsingRecords(browsingRecords) }
+        browsingRecords = Self.normalizedBrowsing(loadedBrowsing, limit: self.historyLimit)
+        isReadOnly = store.isReadOnly
+        if !isReadOnly, browsingRecords != loadedBrowsing,
+           !store.saveBrowsingRecords(browsingRecords) { isReadOnly = true }
     }
 
     func recordVisit(_ thread: ThreadSummary) {
+        guard !isReadOnly, thread.id > 0 else { return }
         let record = LocalBrowsingRecord(snapshot: .init(thread: thread), lastViewedAt: now())
-        browsingRecords.removeAll { $0.id == thread.id }
-        browsingRecords.append(record)
-        browsingRecords.sort { $0.lastViewedAt > $1.lastViewedAt }
-        if browsingRecords.count > historyLimit {
-            browsingRecords.removeLast(browsingRecords.count - historyLimit)
+        let updated = Self.normalizedBrowsing([record] + browsingRecords.filter { $0.id != thread.id }, limit: historyLimit)
+        commit(updated)
+    }
+
+    func reloadBrowsingRecords() {
+        let loaded = store.loadBrowsingRecords()
+        isReadOnly = store.isReadOnly
+        if !isReadOnly {
+            browsingRecords = Self.normalizedBrowsing(loaded, limit: historyLimit)
         }
-        store.saveBrowsingRecords(browsingRecords)
+    }
+
+    func browsingRecords(matching query: String) -> [LocalBrowsingRecord] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return browsingRecords }
+        return browsingRecords.filter { record in
+            [record.snapshot.title, record.snapshot.forumName, record.snapshot.authorName, record.snapshot.summary]
+                .contains { $0.localizedStandardContains(term) }
+        }
+    }
+
+    func removeBrowsingRecords(ids: Set<Int64>) {
+        commit(browsingRecords.filter { !ids.contains($0.id) })
     }
 
     func clearBrowsingRecords() {
-        browsingRecords = []
-        store.saveBrowsingRecords([])
+        commit([])
+    }
+
+    private func commit(_ proposed: [LocalBrowsingRecord]) {
+        guard !isReadOnly else { return }
+        if store.saveBrowsingRecords(proposed) {
+            browsingRecords = proposed
+        } else {
+            isReadOnly = true
+        }
     }
 
     private static func normalizedBrowsing(_ records: [LocalBrowsingRecord], limit: Int) -> [LocalBrowsingRecord] {

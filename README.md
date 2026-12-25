@@ -91,7 +91,7 @@ Tieba.xcodeproj/                      # Xcode 工程
    open Tieba.xcodeproj
    ```
 
-2. 在 Xcode 中选择 `Tieba` Scheme 和可用的 iOS 27.0 模拟器或真机。
+2. 在 Xcode 中选择 `Tieba` Scheme 和已获授权的 iOS 27 真机。只有明确授权才使用模拟器。
 3. 在 Signing & Capabilities 中确认开发团队和 Bundle Identifier 配置。
 4. 点击 Run。
 
@@ -101,7 +101,7 @@ Tieba.xcodeproj/                      # Xcode 工程
 
 ```bash
 DEVICE_UDID="YOUR_DEVICE_UDID"
-DERIVED_DATA="/tmp/TiebaDerivedData"
+DERIVED_DATA="/Volumes/T7/DevSSD/DotDevelopment/CurrentDerivedData/Tieba"
 
 xcodebuild \
   -project Tieba.xcodeproj \
@@ -109,6 +109,7 @@ xcodebuild \
   -configuration Debug \
   -destination "id=${DEVICE_UDID}" \
   -derivedDataPath "${DERIVED_DATA}" \
+  -clonedSourcePackagesDirPath "${DERIVED_DATA}/SourcePackages" \
   -disableAutomaticPackageResolution \
   build
 
@@ -120,6 +121,14 @@ xcrun devicectl device process launch \
   --device "${DEVICE_UDID}" \
   com.godmiracle.Tieba
 ```
+
+## 开发版与未签名 IPA
+
+开发版使用 `0.MINOR.PATCH (build)`，App 的「我的 → 关于 → 当前版本」读取真实安装包。只有已在获授权真机执行完整单测、重点 Mock UI、正常签名安装并通过确认的提交才进入 main；代码来源及测试证据见开发记录。
+
+`main` push 将触发 [未签名 IPA 工作流](.github/workflows/unsigned-ipa.yml)，在标准 `xcode-27` runner 用 Xcode 27.3（27C47 / iOS 27.3 SDK）和固定 SwiftProtobuf lockfile 构建 iPhoneOS ARM64 Release。普通分支、PR 不启动该工作流，不启动模拟器。通过构建和包结构检查后，在对应 GitHub Actions 运行页面 **Artifacts** 中下载带版本、提交、运行号的 ZIP（内含未签名 .ipa、manifest.json、SHA256SUMS；保留14天），可用 `shasum -a 256 -c SHA256SUMS` 校验 IPA。
+
+IPA 尚未签名，**不能直接安装**；需要自行有效签名。不会生成正式 GitHub Release 或 App Store 发布，不在 CI 使用真实开发证书、描述文件或个人账号。云端编译不替代真机测试。ARM runner 仍可能排队/失败，需检查真实运行结果。当前工作流候选待首次 main 执行验证；仅在发布流程确认后启用。
 
 ## 测试
 
@@ -134,11 +143,16 @@ xcrun devicectl device process launch \
 
 ```bash
 DEVICE_UDID="YOUR_DEVICE_UDID"
-
+DERIVED_DATA="/Volumes/T7/DevSSD/DotDevelopment/CurrentDerivedData/Tieba"
+RESULTS="/Volumes/T7/DevSSD/DotDevelopment/CurrentTestResults/Tieba"
 xcodebuild \
   -project Tieba.xcodeproj \
   -scheme Tieba \
   -destination "id=${DEVICE_UDID}" \
+  -derivedDataPath "${DERIVED_DATA}" \
+  -clonedSourcePackagesDirPath "${DERIVED_DATA}/SourcePackages" \
+  -resultBundlePath "${RESULTS}/device-$(date +%Y%m%d-%H%M%S).xcresult" \
+  -disableAutomaticPackageResolution \
   test
 ```
 
@@ -179,3 +193,9 @@ Debug 构建支持本地 Fixture，不访问真实账户或生产网络数据。
 ## 许可证
 
 当前仓库未包含 `LICENSE` 文件，也未声明明确的开源许可证。使用、分发或二次开发前，请先确认项目维护者的授权范围。
+
+## 长期维护
+
+开发规则见 [AGENTS.md](AGENTS.md)，现状与验收优先级见 [路线图](doc/roadmap.md)，架构边界见 [架构](doc/architecture.md)，开发记录见 [变更记录](doc/changelog.md)。采用功能分支和 PR，真实接口/异常与本机数据安全优先。
+
+默认真机验证，不默认开启模拟器。统一复用 T7 的唯一项目 DerivedData、SourcePackages、测试报告目录；先检查磁盘空间，不足暂停，禁止为重试不断创建内置磁盘构建缓存或清理用户文件。

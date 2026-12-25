@@ -52,6 +52,18 @@ struct ReadingThemeStoreTests {
 @MainActor
 @Suite(.serialized)
 struct LocalProfileLibraryTests {
+    @Test func historySearchAndSelectiveRemovalPersist() {
+        let store = InMemoryLocalProfileLibraryStore()
+        let library = LocalProfileLibraryModel(store: store)
+        library.recordVisit(makeReadOnlyTestThread(id: 1))
+        library.recordVisit(makeRecommendedPost(id: 2))
+        #expect(library.browsingRecords(matching: " SWIFT ").map(\.id) == [1])
+        #expect(library.browsingRecords(matching: "不存在").isEmpty)
+        #expect(library.browsingRecords(matching: "").count == 2)
+        library.removeBrowsingRecords(ids: [1, 999])
+        #expect(LocalProfileLibraryModel(store: store).browsingRecords.map(\.id) == [2])
+    }
+
     @Test
     func visitDeduplicatesCapsHistoryWhenBrowsingIsCleared() {
         let store = InMemoryLocalProfileLibraryStore()
@@ -113,6 +125,39 @@ struct LocalProfileLibraryTests {
         let library = LocalProfileLibraryModel(store: UserDefaultsLocalProfileLibraryStore(defaults: defaults))
 
         #expect(library.browsingRecords.isEmpty)
+        #expect(library.isReadOnly)
+        let bad = Data("not-json".utf8)
+        library.recordVisit(makeReadOnlyTestThread(id: 100))
+        library.removeBrowsingRecords(ids: [100])
+        library.clearBrowsingRecords()
+        #expect(defaults.data(forKey: UserDefaultsLocalProfileLibraryStore.Key.browsing) == bad)
+    }
+
+    @Test
+    func wrongTypeAndExternalCorruptionAreNotOverwrittenByHistoryManagement() throws {
+        let suiteName = "TiebaTests.LocalProfileProtection.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let key = UserDefaultsLocalProfileLibraryStore.Key.browsing
+        defaults.set("synthetic-unsupported", forKey: key)
+        let store = UserDefaultsLocalProfileLibraryStore(defaults: defaults)
+        let library = LocalProfileLibraryModel(store: store)
+        #expect(library.isReadOnly)
+        library.clearBrowsingRecords()
+        #expect(defaults.string(forKey: key) == "synthetic-unsupported")
+        // An explicit, externally restored readable snapshot can be re-read.
+        defaults.removeObject(forKey: key)
+        library.reloadBrowsingRecords()
+        #expect(!library.isReadOnly)
+        library.recordVisit(makeReadOnlyTestThread(id: 100))
+        #expect(library.browsingRecords.map(\.id) == [100])
+        let bad = Data("future-schema".utf8)
+        defaults.set(bad, forKey: key)
+        library.recordVisit(makeReadOnlyTestThread(id: 101))
+        #expect(library.isReadOnly)
+        #expect(library.browsingRecords.map(\.id) == [100])
+        library.clearBrowsingRecords()
+        #expect(defaults.data(forKey: key) == bad)
     }
 
     @Test
@@ -355,6 +400,24 @@ struct AccountGatedTabTests {
     ) {
         #expect(tab.message == message)
         #expect(tab.accessibilityIdentifier == identifier)
+    }
+}
+
+@MainActor
+struct HomeChannelSwipePolicyTests {
+    @Test func onlyHorizontalDominantOneStepNonWrappingNavigation() {
+        #expect(HomeChannelSwipePolicy.startsHorizontally(CGPoint(x: -90, y: 10)))
+        #expect(!HomeChannelSwipePolicy.startsHorizontally(CGPoint(x: 30, y: 70)))
+        #expect(!HomeChannelSwipePolicy.startsHorizontally(CGPoint(x: 15, y: 0)))
+        #expect(HomeChannelSwipePolicy.direction(translation: CGPoint(x: -80, y: 10)) == .next)
+        #expect(HomeChannelSwipePolicy.direction(translation: CGPoint(x: 80, y: -10)) == .previous)
+        #expect(HomeChannelSwipePolicy.direction(translation: CGPoint(x: 63, y: 0)) == nil)
+        #expect(HomeChannelSwipePolicy.direction(translation: CGPoint(x: 100, y: 85)) == nil)
+        #expect(HomeChannelSwipePolicy.direction(translation: CGPoint(x: 0, y: 250)) == nil)
+        #expect(HomeChannelSwipePolicy.adjacent(.recommendation, direction: .next) == .hot)
+        #expect(HomeChannelSwipePolicy.adjacent(.hot, direction: .previous) == .recommendation)
+        #expect(HomeChannelSwipePolicy.adjacent(.recommendation, direction: .previous) == nil)
+        #expect(HomeChannelSwipePolicy.adjacent(.hot, direction: .next) == nil)
     }
 }
 
@@ -1648,6 +1711,356 @@ struct SearchModelTests {
     }
 }
 
+
+@MainActor
+@Suite(.serialized)
+struct SearchRequestStabilityTests {
+    @Test func draftsDoNotChangeSubmittedPaginationOrNavigation() async {
+        let service = ControlledSearchService()
+        let model = SearchModel(service: service, initialForumName: " swift ")
+        model.query = " async "
+        let initial = Task { await model.submit() }
+        await service.waitForPosts(1)
+        model.forumName = "different"
+        model.query = "new draft"
+        service.finishPosts(0, .success(service.page(1, ids: [101, 101], more: true)))
+        await initial.value
+        #expect(model.submitted == SearchSubmission(mode: .posts, forumName: "swift", query: "async"))
+        #expect(model.draftDiffersFromSubmitted)
+        #expect(model.results.map(\.id) == [101])
+        #expect(model.threadSummary(for: model.results[0]).forumName == "swift")
+        let append = Task { await model.loadMore() }
+        await service.waitForPosts(2)
+        #expect(service.postRequests == [
+            .init(forumName: "swift", query: "async", page: 1, pageSize: 30, kind: .all, onlyThread: false),
+            .init(forumName: "swift", query: "async", page: 2, pageSize: 30, kind: .all, onlyThread: false)
+        ])
+        service.finishPosts(1, .success(service.page(2, ids: [101, 102, 102], more: false)))
+        await append.value
+        #expect(model.results.map(\.id) == [101, 102])
+        #expect(!model.hasMore && model.currentPage == 2 && !model.isLoadingMore)
+    }
+
+    @Test func newSubmissionCanSupersedeInflightInitialQuery() async {
+        let service = ControlledSearchService()
+        let model = SearchModel(service: service, initialForumName: "swift")
+        model.query = "old"
+        let old = Task { await model.submit() }
+        await service.waitForPosts(1)
+        #expect(!model.canSubmitNow)
+        model.query = "new"
+        #expect(model.canSubmitNow && model.draftDiffersFromSubmitted)
+        let new = Task { await model.submit() }
+        await service.waitForPosts(2)
+        service.finishPosts(0, .failure(TestError.offline))
+        await old.value
+        #expect(service.cancelledPostIndices.contains(0))
+        #expect(model.state == .loading && model.submitted?.query == "new")
+        service.finishPosts(1, .success(service.page(1, ids: [2], more: false)))
+        await new.value
+        #expect(model.state == .loaded && model.results.map(\.id) == [2])
+    }
+
+    @Test func oldAppendCannotClearNewAppendOrMixResultsAfterNewSubmission() async {
+        let service = ControlledSearchService()
+        let model = SearchModel(service: service, initialForumName: "swift")
+        model.query = "old"
+        let initial = Task { await model.submit() }
+        await service.waitForPosts(1)
+        service.finishPosts(0, .success(service.page(1, ids: [11], more: true)))
+        await initial.value
+        let oldAppend = Task { await model.loadMore() }
+        await service.waitForPosts(2)
+
+        model.query = "new"
+        let newInitial = Task { await model.submit() }
+        await service.waitForPosts(3)
+        service.finishPosts(2, .success(service.page(1, ids: [21], more: true)))
+        await newInitial.value
+        let newAppend = Task { await model.loadMore() }
+        await service.waitForPosts(4)
+        #expect(model.isLoadingMore)
+        service.finishPosts(1, .success(service.page(2, ids: [12], more: false)))
+        await oldAppend.value
+        #expect(service.cancelledPostIndices.contains(1))
+        #expect(model.isLoadingMore && model.currentPage == 1 && model.hasMore)
+        #expect(model.results.map(\.id) == [21] && model.appendError == nil)
+
+        service.finishPosts(3, .success(service.page(2, ids: [22], more: false)))
+        await newAppend.value
+        #expect(model.results.map(\.id) == [21, 22] && !model.isLoadingMore && !model.hasMore)
+        #expect(service.postRequests.map(\.query) == ["old", "old", "new", "new"])
+    }
+
+    @Test func modeChangeAndClearCancelLateInitialResponses() async {
+        let service = ControlledSearchService()
+        let model = SearchModel(service: service)
+        model.query = "swift"
+        let oldForum = Task { await model.submit() }
+        await service.waitForForums(1)
+        model.mode = .posts
+        #expect(model.state == .idle && model.submitted == nil)
+        model.forumName = "swift"
+        model.query = "async"
+        let post = Task { await model.submit() }
+        await service.waitForPosts(1)
+        service.finishForum(0, .success(service.forumInfo))
+        await oldForum.value
+        #expect(service.cancelledForumIndices.contains(0))
+        #expect(model.state == .loading && model.forum == nil)
+        model.query = ""
+        service.finishPosts(0, .success(service.page(1, ids: [1], more: true)))
+        await post.value
+        #expect(service.cancelledPostIndices.contains(0))
+        #expect(model.state == .idle && model.results.isEmpty && model.submitted == nil && !model.hasMore)
+    }
+
+    @Test func refreshAndRetryKeepOldResultsAndCursorOnFailure() async {
+        let service = ControlledSearchService()
+        let model = SearchModel(service: service, initialForumName: "swift")
+        model.query = "first"
+        let initial = Task { await model.submit() }
+        await service.waitForPosts(1)
+        service.finishPosts(0, .success(service.page(1, ids: [1], more: true)))
+        await initial.value
+        model.query = "other"
+        let refresh = Task { await model.refresh() }
+        await service.waitForPosts(2)
+        #expect(model.isRefreshing && model.results.map(\.id) == [1])
+        service.finishPosts(1, .failure(TestError.offline))
+        await refresh.value
+        #expect(model.refreshError != nil && model.results.map(\.id) == [1] && model.currentPage == 1 && model.hasMore)
+        let retry = Task { await model.retry() }
+        await service.waitForPosts(3)
+        #expect(service.postRequests[2].query == "first")
+        service.finishPosts(2, .success(service.page(1, ids: [2], more: true)))
+        await retry.value
+        #expect(model.refreshError == nil && model.results.map(\.id) == [2] && model.currentPage == 1)
+        let bad = Task { await model.loadMore() }
+        await service.waitForPosts(4)
+        service.finishPosts(3, .success(service.page(1, ids: [999], more: true)))
+        await bad.value
+        #expect(model.appendError != nil && model.results.map(\.id) == [2] && model.currentPage == 1 && model.hasMore)
+        let retryMore = Task { await model.loadMore() }
+        await service.waitForPosts(5)
+        #expect(service.postRequests[4].page == 2 && service.postRequests[4].query == "first")
+        service.finishPosts(4, .success(service.page(2, ids: [2, 2], more: true)))
+        await retryMore.value
+        #expect(model.results.map(\.id) == [2] && !model.hasMore && model.paginationNotice != nil)
+        #expect(model.appendError == nil && !model.isLoadingMore)
+    }
+
+    @Test func emptyPageWithMoreCanContinueAndFailureStaysDistinct() async {
+        let service = ControlledSearchService()
+        let model = SearchModel(service: service, initialForumName: "swift")
+        model.query = "none"
+        let initial = Task { await model.submit() }
+        await service.waitForPosts(1)
+        service.finishPosts(0, .failure(TestError.offline))
+        await initial.value
+        if case .failed = model.state { } else { Issue.record("Initial error must not appear as empty") }
+        let retry = Task { await model.retry() }
+        await service.waitForPosts(2)
+        service.finishPosts(1, .success(service.page(1, ids: [], more: true)))
+        await retry.value
+        #expect(model.state == .empty && model.hasMore)
+        let append = Task { await model.loadMore() }
+        await service.waitForPosts(3)
+        service.finishPosts(2, .success(service.page(2, ids: [42], more: false)))
+        await append.value
+        #expect(model.state == .loaded && model.results.map(\.id) == [42] && !model.hasMore)
+    }
+}
+
+
+@MainActor
+@Suite(.serialized)
+struct SearchCategoryAndHistoryTests {
+    @Test func onlyTopicsUsesVerifiedWireAndCategorySnapshotsStayIndependent() async {
+        let service = ControlledSearchService()
+        let model = SearchModel(service: service, initialForumName: "swift")
+        model.query = "async"
+        let all = Task { await model.submit() }
+        await service.waitForPosts(1)
+        service.finishPosts(0, .success(service.page(1, ids: [1, 2], more: true, replyIDs: [2])))
+        await all.value
+        #expect(model.results.map(\.id) == [1, 2])
+        let topics = Task { await model.selectCategory(.topics) }
+        await service.waitForPosts(2)
+        #expect(service.postRequests[1].onlyThread && service.postRequests[1].kind == .all)
+        service.finishPosts(1, .success(service.page(1, ids: [10, 11], more: false, replyIDs: [11])))
+        await topics.value
+        #expect(model.results.map(\.id) == [10])
+        // Changed draft must not accidentally change the submitted category scope.
+        model.query = "new draft"
+        let replies = Task { await model.selectCategory(.replies) }
+        await service.waitForPosts(3)
+        #expect(!service.postRequests[2].onlyThread && service.postRequests[2].kind == .all)
+        #expect(service.postRequests[2].query == "async")
+        service.finishPosts(2, .success(service.page(1, ids: [20, 21], more: true, replyIDs: [21])))
+        await replies.value
+        #expect(model.results.map(\.id) == [21] && model.draftDiffersFromSubmitted)
+        await model.selectCategory(.all)
+        #expect(model.results.map(\.id) == [1, 2] && model.hasMore && model.currentPage == 1)
+        await model.selectCategory(.topics)
+        #expect(model.results.map(\.id) == [10] && !model.hasMore)
+        await model.selectCategory(.replies)
+        #expect(model.results.map(\.id) == [21] && model.hasMore)
+        #expect(service.postRequests.count == 3)
+    }
+
+    @Test func repliesUseRawProgressAcrossFilteredEmptyPagesAndRejectDuplicates() async {
+        let service = ControlledSearchService()
+        let model = SearchModel(service: service, initialForumName: "swift")
+        await model.selectCategory(.replies)
+        model.query = "async"
+        let initial = Task { await model.submit() }
+        await service.waitForPosts(1)
+        #expect(service.postRequests[0].kind == .all && !service.postRequests[0].onlyThread)
+        service.finishPosts(0, .success(service.page(1, ids: [1, 2], more: true)))
+        await initial.value
+        #expect(model.state == .empty && model.hasMore && model.currentPage == 1)
+        let next = Task { await model.loadMore() }
+        await service.waitForPosts(2)
+        service.finishPosts(1, .success(service.page(2, ids: [3], more: true)))
+        await next.value
+        #expect(model.state == .empty && model.hasMore && model.currentPage == 2)
+        let third = Task { await model.loadMore() }
+        await service.waitForPosts(3)
+        service.finishPosts(2, .success(service.page(3, ids: [3, 4, 4], more: true, replyIDs: [4])))
+        await third.value
+        #expect(model.state == .loaded && model.results.map(\.id) == [4] && model.hasMore)
+        let duplicate = Task { await model.loadMore() }
+        await service.waitForPosts(4)
+        service.finishPosts(3, .success(service.page(4, ids: [3, 4], more: true, replyIDs: [4])))
+        await duplicate.value
+        #expect(model.results.map(\.id) == [4] && !model.hasMore && model.paginationNotice != nil)
+        #expect(service.postRequests.map(\.page) == [1, 2, 3, 4])
+    }
+
+    @Test func lateCategoryResponseDoesNotReplaceNewCategory() async {
+        let service = ControlledSearchService()
+        let model = SearchModel(service: service, initialForumName: "swift")
+        model.query = "async"
+        let all = Task { await model.submit() }
+        await service.waitForPosts(1)
+        service.finishPosts(0, .success(service.page(1, ids: [1], more: false)))
+        await all.value
+        let old = Task { await model.selectCategory(.topics) }
+        await service.waitForPosts(2)
+        let new = Task { await model.selectCategory(.replies) }
+        await service.waitForPosts(3)
+        service.finishPosts(1, .success(service.page(1, ids: [99], more: false)))
+        await old.value
+        #expect(service.cancelledPostIndices.contains(1) && model.submitted?.category == .replies && model.state == .loading)
+        service.finishPosts(2, .success(service.page(1, ids: [22], more: false, replyIDs: [22])))
+        await new.value
+        #expect(model.results.map(\.id) == [22])
+    }
+
+    @Test func historyIsLocalDeduplicatedAndTappingDoesNotSendRequests() async throws {
+        let name = "TiebaTests.SearchHistory.\(UUID())"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = LocalSearchHistoryStore(defaults: defaults)
+        let service = ControlledSearchService()
+        let model = SearchModel(service: service, initialForumName: "swift", historyStore: store)
+        model.query = " async "
+        let first = Task { await model.submit() }
+        await service.waitForPosts(1)
+        service.finishPosts(0, .success(service.page(1, ids: [1], more: false)))
+        await first.value
+        let second = Task { await model.submit() }
+        await service.waitForPosts(2)
+        service.finishPosts(1, .success(service.page(1, ids: [1], more: false)))
+        await second.value
+        #expect(model.history.count == 1)
+        let restored = SearchModel(service: service, historyStore: LocalSearchHistoryStore(defaults: defaults))
+        #expect(restored.history == model.history)
+        let entry = try #require(restored.history.first)
+        restored.useHistory(entry)
+        #expect(restored.query == "async" && restored.forumName == "swift" && restored.state == .idle)
+        #expect(restored.submitted == nil && service.postRequests.count == 2)
+        restored.deleteHistory(entry)
+        #expect(SearchModel(service: service, historyStore: store).history.isEmpty)
+    }
+
+    @Test func categoryNeighborsDoNotWrap() {
+        #expect(SearchCategory.all.adjacent(.previous) == nil)
+        #expect(SearchCategory.all.adjacent(.next) == .topics)
+        #expect(SearchCategory.topics.adjacent(.next) == .replies)
+        #expect(SearchCategory.replies.adjacent(.previous) == .topics)
+        #expect(SearchCategory.replies.adjacent(.next) == nil)
+    }
+}
+
+/// Deliberately ignores cancellation until the test supplies its result, to
+/// prove generation ownership even with a slow cancellation-unaware transport.
+@MainActor
+private final class ControlledSearchService: TiebaReadOnlyServing {
+    private(set) var postRequests: [TiebaSearchRequest] = []
+    private(set) var forumRequests: [TiebaForumInfoRequest] = []
+    private(set) var cancelledPostIndices = Set<Int>()
+    private(set) var cancelledForumIndices = Set<Int>()
+    private var posts: [Int: CheckedContinuation<TiebaSearchPage, Error>] = [:]
+    private var forums: [Int: CheckedContinuation<TiebaForumInfo, Error>] = [:]
+    private var postWaiters: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var forumWaiters: [Int: CheckedContinuation<Void, Never>] = [:]
+
+    var forumInfo: TiebaForumInfo { MockTiebaReadOnlyService.fixture().forumInfo }
+
+    func page(_ number: Int, ids: [Int64], more: Bool, replyIDs: Set<Int64> = []) -> TiebaSearchPage {
+        .init(page: .init(pageSize: 30, currentPage: number, totalCount: ids.count,
+                          totalPage: more ? number + 1 : number, hasMore: more, hasPrevious: number > 1),
+              results: ids.map { id in
+                  .init(id: id, threadID: id, postID: id, forumName: "", title: "结果 \(id)",
+                        text: "", authorName: "", isComment: replyIDs.contains(id), createdAt: nil)
+              })
+    }
+
+    func waitForPosts(_ count: Int) async {
+        guard postRequests.count < count else { return }
+        await withCheckedContinuation { postWaiters[count] = $0 }
+    }
+    func waitForForums(_ count: Int) async {
+        guard forumRequests.count < count else { return }
+        await withCheckedContinuation { forumWaiters[count] = $0 }
+    }
+
+    func finishPosts(_ index: Int, _ result: Result<TiebaSearchPage, Error>) {
+        posts.removeValue(forKey: index)?.resume(with: result)
+    }
+    func finishForum(_ index: Int, _ result: Result<TiebaForumInfo, Error>) {
+        forums.removeValue(forKey: index)?.resume(with: result)
+    }
+
+    func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage {
+        let index = postRequests.count
+        postRequests.append(request)
+        defer { if Task.isCancelled { cancelledPostIndices.insert(index) } }
+        return try await withCheckedThrowingContinuation { continuation in
+            posts[index] = continuation
+            postWaiters.removeValue(forKey: index + 1)?.resume()
+        }
+    }
+
+    func fetchForumInfo(_ request: TiebaForumInfoRequest) async throws -> TiebaForumInfo {
+        let index = forumRequests.count
+        forumRequests.append(request)
+        defer { if Task.isCancelled { cancelledForumIndices.insert(index) } }
+        return try await withCheckedThrowingContinuation { continuation in
+            forums[index] = continuation
+            forumWaiters.removeValue(forKey: index + 1)?.resume()
+        }
+    }
+
+    func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage { throw TestError.offline }
+    func fetchPosts(_ request: TiebaPostPageRequest) async throws -> TiebaPostPage { throw TestError.offline }
+    func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage { throw TestError.offline }
+    func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] { throw TestError.offline }
+    func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage { throw TestError.offline }
+}
+
 private extension MockTiebaReadOnlyService {
     static func fixture() -> MockTiebaReadOnlyService {
         let forum = TiebaForumInfo(
@@ -1965,5 +2378,72 @@ extension TiebaReadOnlyServiceTests {
         #expect(page.threads.first?.id == 99)
         #expect(page.threads.first?.authorName == "推荐作者")
         #expect(page.hasMore)
+    }
+}
+
+
+@MainActor
+struct ForumThreadsPaginationTests {
+    @Test func paginationDeduplicatesRetriesAndStopsRepeatedPages() async {
+        let service = ForumPaginationFixture()
+        let model = ForumThreadsModel(forumName: "swift", service: service)
+        await model.loadIfNeeded()
+        #expect(model.threads.map(\.id) == [100] && model.hasMore)
+        await model.loadMore()
+        #expect(model.threads.map(\.id) == [100] && model.appendError != nil)
+        await model.loadMore()
+        #expect(model.threads.map(\.id) == [100, 101] && model.hasMore)
+        await model.loadMore()
+        #expect(model.threads.map(\.id) == [100, 101] && !model.hasMore)
+        let requested = service.requests
+        #expect(requested == [1, 2, 2, 3])
+    }
+}
+
+@MainActor
+private final class ForumPaginationFixture: TiebaReadOnlyServing {
+    private(set) var requests: [Int] = []
+    private var failed = false
+    func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage {
+        requests.append(request.page)
+        if request.page == 2 && !failed { failed = true; throw TestError.offline }
+        let ids: [Int64] = request.page == 1 ? [100, 100] : request.page == 2 ? [100, 101] : [101]
+        let rows = ids.map { id in
+            TiebaReadOnlyThread(id: id, forumID: 1, forumName: "swift", title: "帖子", summary: "",
+                                authorName: "用户", replyCount: 0, viewCount: 0, createdAt: nil,
+                                updatedAt: nil, isPinned: false, isGood: false)
+        }
+        return .init(forum: nil, page: .init(pageSize: 30, currentPage: request.page, totalCount: 3,
+                     totalPage: 4, hasMore: true, hasPrevious: request.page > 1), threads: rows)
+    }
+    func fetchForumInfo(_ request: TiebaForumInfoRequest) async throws -> TiebaForumInfo { throw TestError.offline }
+    func fetchPosts(_ request: TiebaPostPageRequest) async throws -> TiebaPostPage { throw TestError.offline }
+    func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage { throw TestError.offline }
+    func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage { throw TestError.offline }
+    func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] { throw TestError.offline }
+    func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage { throw TestError.offline }
+}
+
+
+@MainActor
+struct ThreadGalleryDragPolicyTests {
+    @Test func onlyFitDownwardDominantLongDragDismisses() {
+        let down = CGSize(width: 15, height: 60)
+        #expect(ThreadGalleryDragPolicy.axis(translation: down, scale: 1) == .down)
+        #expect(ThreadGalleryDragPolicy.axis(translation: CGSize(width: 100, height: 50), scale: 1) == .horizontal)
+        #expect(ThreadGalleryDragPolicy.axis(translation: CGSize(width: 0, height: -150), scale: 1) == .other)
+        #expect(ThreadGalleryDragPolicy.axis(translation: down, scale: 2) == .pan)
+        #expect(!ThreadGalleryDragPolicy.shouldDismiss(axis: .down, translation: down, scale: 1, height: 700))
+        #expect(!ThreadGalleryDragPolicy.shouldDismiss(axis: .down, translation: CGSize(width: 180, height: 200), scale: 1, height: 700))
+        #expect(!ThreadGalleryDragPolicy.shouldDismiss(axis: .other, translation: CGSize(width: 0, height: 250), scale: 1, height: 700))
+        #expect(!ThreadGalleryDragPolicy.shouldDismiss(axis: .pan, translation: CGSize(width: 0, height: 250), scale: 2, height: 700))
+        #expect(ThreadGalleryDragPolicy.shouldDismiss(axis: .down, translation: CGSize(width: 15, height: 250), scale: 1, height: 700))
+        #expect(ThreadGalleryDragPolicy.clampPan(CGSize(width: 900, height: -900), viewport: CGSize(width: 400, height: 800), scale: 2) == CGSize(width: 200, height: -400))
+        #expect(ThreadGalleryDragPolicy.pageDirection(axis: .horizontal, translation: CGSize(width: -130, height: 20), scale: 1, width: 400) == 1)
+        #expect(ThreadGalleryDragPolicy.pageDirection(axis: .horizontal, translation: CGSize(width: 130, height: 20), scale: 1, width: 400) == -1)
+        #expect(ThreadGalleryDragPolicy.pageDirection(axis: .horizontal, translation: CGSize(width: 130, height: 20), scale: 2, width: 400) == nil)
+        #expect(ThreadGalleryDragPolicy.pageDirection(axis: .down, translation: CGSize(width: 130, height: 20), scale: 1, width: 400) == nil)
+        #expect(ThreadGalleryDragPolicy.threshold(height: 300) == 100)
+        #expect(ThreadGalleryDragPolicy.threshold(height: 1200) == 180)
     }
 }

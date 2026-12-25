@@ -189,7 +189,7 @@ struct URLSessionAuthenticatedTiebaClient: AuthenticatedTiebaServing {
             let author = dictionary(info["author"])
             let authorName = string(author?["name_show"]) ?? string(author?["name"]) ?? ""
             let avatarURL = secureURL(string(author?["user_portrait"]))
-            let savedAt = date(info["last_time"]) ?? .now
+            let savedAt = date(info["last_time"])
             let postID = int64(info["mark_pid"]) ?? int64(info["min_pid"])
             let summary = ThreadSummary(
                 id: threadID,
@@ -200,7 +200,7 @@ struct URLSessionAuthenticatedTiebaClient: AuthenticatedTiebaServing {
                 avatarURL: avatarURL,
                 replyCount: int(info["count"]) ?? 0,
                 agreeCount: 0,
-                createdAt: savedAt
+                createdAt: nil
             )
             return .init(thread: summary, postID: postID, savedAt: savedAt)
         }
@@ -284,7 +284,6 @@ struct URLSessionAuthenticatedTiebaClient: AuthenticatedTiebaServing {
             ?? date(info["op_time"])
             ?? date(info["create_time"])
             ?? date(info["created_at"])
-            ?? .now
         let explicitID = string(info["id"])
             ?? string(info["message_id"])
             ?? string(info["msg_id"])

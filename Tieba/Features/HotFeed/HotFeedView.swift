@@ -1,12 +1,22 @@
 import SwiftUI
+import UIKit
 
 @MainActor
 struct HotFeedView: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
+    @Environment(\.localFilterStore) private var localFilterStore
     @State private var model: HotFeedModel
     @State private var recommendedPostFeed: RecommendedPostFeedModel
     @State private var source: HomeSource = .recommendation
     @State private var isShowingRecommendationScrollToTop = false
+    @State private var visitedSources: Set<HomeSource> = [.recommendation]
+    @State private var activationInProgress: Set<HomeSource> = []
+    @State private var recommendationTopRevision = 0
+    @State private var hotTopRevision = 0
+    @State private var navigationAtRoot = false
+    @State private var handledReselectRevision = 0
+    private let isHomeSelected: Bool
+    private let reselectRevision: Int
     private let library: LocalProfileLibraryModel
     private let detailService: any TiebaReadOnlyServing
     private let loginModel: AccountLoginModel?
@@ -14,6 +24,8 @@ struct HotFeedView: View {
     private let accountGeneration: Int?
 
     private var theme: ReadingTheme { readingThemeStore.theme }
+    private var visibleRecommendedThreads: [ThreadSummary] { localFilterStore.visibleThreads(recommendedPostFeed.threads) }
+    private var visibleHotThreads: [ThreadSummary] { localFilterStore.visibleThreads(model.threads) }
 
     init(
         model: HotFeedModel,
@@ -22,8 +34,12 @@ struct HotFeedView: View {
         detailService: any TiebaReadOnlyServing,
         loginModel: AccountLoginModel? = nil,
         favoritesModel: AuthenticatedFavoritesModel? = nil,
-        accountGeneration: Int? = nil
+        accountGeneration: Int? = nil,
+        isHomeSelected: Bool = true,
+        reselectRevision: Int = 0
     ) {
+        self.isHomeSelected = isHomeSelected
+        self.reselectRevision = reselectRevision
         self.library = library
         self.detailService = detailService
         self.loginModel = loginModel
@@ -34,6 +50,8 @@ struct HotFeedView: View {
     }
 
     init(library: LocalProfileLibraryModel, detailService: any TiebaReadOnlyServing) {
+        self.isHomeSelected = true
+        self.reselectRevision = 0
         self.library = library
         self.detailService = detailService
         self.loginModel = nil
@@ -75,7 +93,7 @@ struct HotFeedView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 2)
 
-                Picker("首页内容", selection: $source) {
+                Picker("首页内容", selection: Binding(get: { source }, set: { selectSource($0) })) {
                     ForEach(HomeSource.allCases) { source in
                         Text(source.title).tag(source)
                     }
@@ -85,32 +103,51 @@ struct HotFeedView: View {
                 .padding(.horizontal)
                 .padding(.vertical, 8)
 
-                if source == .hot {
-                    content
-                        .refreshable { await model.refresh() }
-                } else {
+                // Keep each real list mounted after its first visit. Changing
+                // channels only changes visibility and hit testing, not the
+                // independent native List's scroll position or loaded rows.
+                ZStack {
                     recommendedContent
-                        .refreshable { await recommendedPostFeed.refresh() }
+                        .refreshable { guard source == .recommendation else { return }; await recommendedPostFeed.refresh() }
+                        .opacity(source == .recommendation ? 1 : 0)
+                        .allowsHitTesting(source == .recommendation)
+                        .accessibilityHidden(source != .recommendation)
+                    if visitedSources.contains(.hot) {
+                        content
+                            .refreshable { guard source == .hot else { return }; await model.refresh() }
+                            .opacity(source == .hot ? 1 : 0)
+                            .allowsHitTesting(source == .hot)
+                            .accessibilityHidden(source != .hot)
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(HomeChannelPanGesture(enabled: isHomeSelected && navigationAtRoot) { direction in
+                    guard isHomeSelected, navigationAtRoot,
+                          let next = HomeChannelSwipePolicy.adjacent(source, direction: direction) else { return }
+                    selectSource(next)
+                })
             }
+            .safeAreaInset(edge: .top, spacing: 0) { LocalFilterFeedback() }
             .background(theme.palette.pageBackground)
             .navigationTitle("首页")
             .navigationBarTitleDisplayMode(.inline)
-            .onChange(of: source) { _, _ in
-                isShowingRecommendationScrollToTop = false
+            .navigationDestination(for: ThreadSummary.self) { thread in
+                NativeThreadDetailView(
+                    thread: thread, library: library, service: detailService,
+                    loginModel: loginModel, favoritesModel: favoritesModel,
+                    accountGeneration: accountGeneration
+                )
             }
-            // Keep the initial-load task outside the state-dependent content
-            // branches. Changing from loading to loaded/failed replaces the
-            // branch view; attaching the task there would cancel an in-flight
-            // first-load retry exactly when the error state is rendered.
-            .task(id: source) {
-                switch source {
-                case .hot:
-                    await model.loadIfNeeded()
-                case .recommendation:
-                    await recommendedPostFeed.loadIfNeeded()
-                }
+            .onAppear {
+                navigationAtRoot = true
+                if isHomeSelected { activate(source); handleReselection() }
             }
+            .onDisappear { navigationAtRoot = false }
+            .onChange(of: isHomeSelected) { _, selected in
+                if selected && navigationAtRoot { activate(source); handleReselection() }
+            }
+            .onChange(of: reselectRevision) { _, _ in handleReselection() }
             .toolbar {
                 if source == .hot {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -191,13 +228,24 @@ struct HotFeedView: View {
             ContentUnavailableView("暂无推荐帖子", systemImage: "text.page.badge.magnifyingglass", description: Text("稍后再试。"))
                 .accessibilityIdentifier("recommended-posts-empty")
         default:
+            let visible = visibleRecommendedThreads
             ScrollViewReader { proxy in
                 ZStack(alignment: .bottomTrailing) {
                     List {
                         Section("推荐帖子") {
-                            ForEach(recommendedPostFeed.threads) { thread in
-                                NavigationLink(value: thread) { ThreadRow(thread: thread) }
-                                    .accessibilityIdentifier("recommended-thread-row-\(thread.id)")
+                            if visible.count < recommendedPostFeed.threads.count {
+                                LocalFilteredRowsNotice(hiddenCount: recommendedPostFeed.threads.count - visible.count,
+                                                        allHidden: visible.isEmpty)
+                            }
+                            ForEach(visible) { thread in
+                                ThreadListMediaCard(thread: thread) {
+                                    NavigationLink(value: thread) { ThreadRow(thread: thread) }
+                                        .accessibilityIdentifier("recommended-thread-row-\(thread.id)")
+                                        .contextMenu {
+                                            LocalFilterThreadMenu(thread: thread, origin: .recommendation)
+                                        }
+                                }
+                                .id(thread.id)
                             }
                         }
                         if recommendedPostFeed.hasMore {
@@ -231,12 +279,13 @@ struct HotFeedView: View {
                         )
                     } action: { _, scrollState in
                         isShowingRecommendationScrollToTop = scrollState.showScrollToTop
-                        guard scrollState.hasScrolled, scrollState.nearBottom else { return }
+                        guard source == .recommendation, isHomeSelected, navigationAtRoot,
+                              !visible.isEmpty, scrollState.hasScrolled, scrollState.nearBottom else { return }
                         Task { await recommendedPostFeed.loadMore() }
                     }
 
                     if isShowingRecommendationScrollToTop,
-                       let firstThreadID = recommendedPostFeed.threads.first?.id {
+                       let firstThreadID = visible.first?.id {
                         Button {
                             withAnimation(.easeInOut(duration: 0.35)) {
                                 proxy.scrollTo(firstThreadID, anchor: .top)
@@ -263,62 +312,91 @@ struct HotFeedView: View {
                     }
                 }
                 .animation(.easeInOut(duration: 0.2), value: isShowingRecommendationScrollToTop)
-                .navigationDestination(for: ThreadSummary.self) {
-                    NativeThreadDetailView(
-                        thread: $0,
-                        library: library,
-                        service: detailService,
-                        loginModel: loginModel,
-                        favoritesModel: favoritesModel,
-                        accountGeneration: accountGeneration
-                    )
+                .onChange(of: recommendationTopRevision) { _, _ in
+                    guard source == .recommendation, let firstID = visible.first?.id else { return }
+                    withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(firstID, anchor: .top) }
                 }
             }
         }
     }
 
     private var feedList: some View {
-        List {
-            if !model.topics.isEmpty {
-                Section {
-                    TopicStrip(
-                        topics: model.topics,
-                        selectedTopicID: model.selectedTopicID
-                    ) { topic in
-                        Task { await model.selectTopic(topic) }
+        let visible = visibleHotThreads
+        return ScrollViewReader { proxy in
+            List {
+                if !model.topics.isEmpty {
+                    Section {
+                        TopicStrip(
+                            topics: model.topics,
+                            selectedTopicID: model.selectedTopicID
+                        ) { topic in
+                            Task { await model.selectTopic(topic) }
+                        }
+                        .id("home-hot-topic-top")
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
                     }
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
+                }
+
+                Section {
+                    if visible.count < model.threads.count {
+                        LocalFilteredRowsNotice(hiddenCount: model.threads.count - visible.count,
+                                                allHidden: visible.isEmpty)
+                    }
+                    ForEach(visible) { thread in
+                        ThreadListMediaCard(thread: thread) {
+                            NavigationLink(value: thread) { ThreadRow(thread: thread) }
+                                .accessibilityIdentifier("thread-row-\(thread.id)")
+                                .contextMenu { LocalFilterThreadMenu(thread: thread, origin: .hot) }
+                        }
+                        .id(thread.id)
+                    }
+                } header: {
+                    if let topic = model.selectedTopic {
+                        Text(topic.title)
+                    } else {
+                        Text("全站热帖")
+                    }
                 }
             }
-
-
-            Section {
-                ForEach(model.threads) { thread in
-                    NavigationLink(value: thread) {
-                        ThreadRow(thread: thread)
-                    }
-                    .accessibilityIdentifier("thread-row-\(thread.id)")
-                }
-            } header: {
-                if let topic = model.selectedTopic {
-                    Text(topic.title)
-                } else {
-                    Text("全站热帖")
+            .listStyle(.plain)
+            .readingListAppearance(theme)
+            .onChange(of: hotTopRevision) { _, _ in
+                guard source == .hot else { return }
+                withAnimation(.easeInOut(duration: 0.3)) {
+                    if !model.topics.isEmpty { proxy.scrollTo("home-hot-topic-top", anchor: .top) }
+                    else if let firstID = visible.first?.id { proxy.scrollTo(firstID, anchor: .top) }
                 }
             }
         }
-        .listStyle(.plain)
-        .readingListAppearance(theme)
-        .navigationDestination(for: ThreadSummary.self) { thread in
-            NativeThreadDetailView(
-                thread: thread,
-                library: library,
-                service: detailService,
-                loginModel: loginModel,
-                favoritesModel: favoritesModel,
-                accountGeneration: accountGeneration
-            )
+    }
+
+    private func selectSource(_ next: HomeSource) {
+        guard next != source else { return }
+        visitedSources.insert(next)
+        source = next
+        if isHomeSelected && navigationAtRoot { activate(next) }
+    }
+
+    private func activate(_ item: HomeSource) {
+        // Model loads are guarded by their own initial-load state. They must
+        // not be cancelled merely because the independent visible source changed.
+        guard activationInProgress.insert(item).inserted else { return }
+        Task {
+            defer { activationInProgress.remove(item) }
+            switch item {
+            case .hot: await model.loadIfNeeded()
+            case .recommendation: await recommendedPostFeed.loadIfNeeded()
+            }
+        }
+    }
+
+    private func handleReselection() {
+        guard isHomeSelected, navigationAtRoot, handledReselectRevision != reselectRevision else { return }
+        handledReselectRevision = reselectRevision
+        switch source {
+        case .recommendation: recommendationTopRevision &+= 1
+        case .hot: hotTopRevision &+= 1
         }
     }
 
@@ -396,6 +474,8 @@ private struct TopicStrip: View {
             .padding(.vertical, 8)
         }
         .scrollIndicators(.hidden)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("home-hot-topic-strip")
     }
 }
 
@@ -424,12 +504,12 @@ private struct ThreadRow: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.primaryText)
 
-                Text("·")
-                    .foregroundStyle(palette.tertiaryText)
-
-                Text(thread.createdAt, style: .relative)
-                    .font(.caption)
-                    .foregroundStyle(palette.secondaryText)
+                if TiebaReadingTime.validDate(thread.createdAt) != nil {
+                    Text("·").foregroundStyle(palette.tertiaryText)
+                    TiebaTimestampText(date: thread.createdAt, kind: .publication)
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryText)
+                }
             }
 
             Text(thread.title)
@@ -448,10 +528,9 @@ private struct ThreadRow: View {
                 Text(thread.authorName)
                     .lineLimit(1)
                 Spacer()
-                Label(
-                    thread.agreeCount.formatted(.number.notation(.compactName)),
-                    systemImage: "hand.thumbsup"
-                )
+                if let agreeCount = thread.agreeCount {
+                    Label(agreeCount.formatted(.number.notation(.compactName)), systemImage: "hand.thumbsup")
+                }
                 Label(
                     thread.replyCount.formatted(.number.notation(.compactName)),
                     systemImage: "bubble"
@@ -494,7 +573,7 @@ private struct HotFeedSkeleton: View {
     }
 }
 
-private enum HomeSource: String, CaseIterable, Identifiable {
+enum HomeSource: String, CaseIterable, Identifiable {
     case recommendation
     case hot
 
@@ -504,6 +583,102 @@ private enum HomeSource: String, CaseIterable, Identifiable {
         switch self {
         case .hot: "热榜"
         case .recommendation: "推荐"
+        }
+    }
+}
+
+// Directional recognition is local to home content, not the tab bar or
+// navigation stack. The vertical list and horizontal topic strip retain
+// their system gestures; taps on rows remain normal NavigationLinks.
+enum HomeSwipeDirection: Equatable { case next, previous }
+
+enum HomeChannelSwipePolicy {
+    static func startsHorizontally(_ velocity: CGPoint) -> Bool {
+        abs(velocity.x) > abs(velocity.y) * 1.5 && abs(velocity.x) > 20
+    }
+
+    static func direction(translation: CGPoint) -> HomeSwipeDirection? {
+        guard abs(translation.x) >= 64, abs(translation.x) > abs(translation.y) * 1.5 else { return nil }
+        return translation.x < 0 ? .next : .previous
+    }
+
+    static func adjacent(_ current: HomeSource, direction: HomeSwipeDirection) -> HomeSource? {
+        switch (current, direction) {
+        case (.recommendation, .next): .hot
+        case (.hot, .previous): .recommendation
+        default: nil
+        }
+    }
+
+    static func isHorizontalScroll(_ scroll: UIScrollView) -> Bool {
+        guard scroll.isScrollEnabled else { return false }
+        if scroll.accessibilityIdentifier == "home-hot-topic-strip" || scroll.alwaysBounceHorizontal { return true }
+        if let collection = scroll as? UICollectionView {
+            if let flow = collection.collectionViewLayout as? UICollectionViewFlowLayout { return flow.scrollDirection == .horizontal }
+            if let layout = collection.collectionViewLayout as? UICollectionViewCompositionalLayout {
+                return layout.configuration.scrollDirection == .horizontal
+            }
+        }
+        return scroll.contentSize.width - scroll.bounds.width > max(44, scroll.bounds.width * 0.12)
+    }
+}
+
+struct HomeChannelPanGesture: UIGestureRecognizerRepresentable {
+    let enabled: Bool
+    let onSwipe: (HomeSwipeDirection) -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.minimumNumberOfTouches = 1
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        pan.cancelsTouchesInView = true
+        configure(pan, context: context)
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        configure(recognizer, context: context)
+    }
+
+    private func configure(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        context.coordinator.enabled = enabled
+        if recognizer.isEnabled != enabled { recognizer.isEnabled = enabled }
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        guard enabled, recognizer.state == .ended,
+              let direction = HomeChannelSwipePolicy.direction(translation: recognizer.translation(in: nil)) else { return }
+        onSwipe(direction)
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var enabled = true
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard enabled, let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            return HomeChannelSwipePolicy.startsHorizontally(pan.velocity(in: nil))
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard enabled, touch.type == .direct else { return false }
+            var view = touch.view
+            while let candidate = view {
+                if candidate is UITextField || candidate is UITextView || candidate is UISlider ||
+                    candidate is UISwitch || candidate is UISegmentedControl ||
+                    candidate.accessibilityIdentifier == "home-hot-topic-strip" { return false }
+                if let scroll = candidate as? UIScrollView, HomeChannelSwipePolicy.isHorizontalScroll(scroll) { return false }
+                if candidate === gestureRecognizer.view { break }
+                view = candidate.superview
+            }
+            return true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            guard let scroll = other.view as? UIScrollView, other === scroll.panGestureRecognizer else { return false }
+            return !HomeChannelSwipePolicy.isHorizontalScroll(scroll)
         }
     }
 }

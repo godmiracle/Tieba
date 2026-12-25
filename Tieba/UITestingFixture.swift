@@ -3,6 +3,13 @@ import Foundation
 
 @MainActor
 enum UITestingFixture {
+    private static var fixtureYesterday: Date? {
+        guard ProcessInfo.processInfo.arguments.contains("-ui-testing-reading-times") else { return nil }
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: .now)
+        return calendar.date(byAdding: .day, value: -1, to: today)
+            .flatMap { calendar.date(bySettingHour: 12, minute: 34, second: 0, of: $0) }
+    }
     static func makeAppRootView() -> AppRootView {
         if ProcessInfo.processInfo.arguments.contains("-ui-testing-reset-reading-theme") {
             UserDefaults.standard.removeObject(forKey: ReadingThemeStore.storageKey)
@@ -39,8 +46,20 @@ enum UITestingFixture {
             library: library,
             detailService: detailService,
             accountLogin: accountLogin,
-            accountService: accountService
+            accountService: accountService,
+            localFilterStore: LocalFilterStore(defaults: nil)
         )
+    }
+
+    private static func listMediaFixture() -> ThreadListMedia {
+        let images = (1...4).map { index in
+            let url = URL(string: "https://fixture.invalid/tieba-gallery-\(index).png")!
+            return ThreadListImage(thumbnail: url, galleryPreview: url,
+                                   original: index == 1 ? URL(string: "https://tiebapic.baidu.com/fixture-origin.jpg") : nil)
+        }
+        return .init(images: images, video: .init(
+            playbackURL: URL(string: "https://tb-video.bdstatic.com/fixture.mp4")!,
+            poster: URL(string: "https://fixture.invalid/tieba-gallery-1.png")!))
     }
 
     private enum FixtureAccountMode: Sendable, Equatable {
@@ -265,6 +284,30 @@ enum UITestingFixture {
         func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage { throw TiebaReadOnlyClientError.emptyContent }
         func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] { [] }
         func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage {
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-list-media") {
+                let row = ThreadSummary(id: 20_269_800, forumName: "推荐测试吧",
+                    title: "UI 测试推荐媒体帖", summary: "固定列表媒体", authorName: "本机用户",
+                    avatarURL: nil, replyCount: 2, agreeCount: 3, createdAt: .now,
+                    listMedia: UITestingFixture.listMediaFixture())
+                return .init(page: request.page, threads: request.page == 1 ? [row] : [], hasMore: false)
+            }
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-local-filters") {
+                let rows = [
+                    ThreadSummary(id: 20_269_401, forumName: "过滤测试吧", forumID: 91,
+                        title: "blockme 合成帖", summary: "", authorName: "同名作者", authorID: 101,
+                        avatarURL: nil, replyCount: 0, agreeCount: 0, createdAt: .now),
+                    ThreadSummary(id: 20_269_402, forumName: "保留测试吧", forumID: 92,
+                        title: "同名不同身份", summary: "", authorName: "同名作者", authorID: 202,
+                        avatarURL: nil, replyCount: 0, agreeCount: 0, createdAt: .now),
+                    ThreadSummary(id: 20_269_403, forumName: "其他测试吧", forumID: 93,
+                        title: "同一身份另一帖", summary: "", authorName: "新昵称", authorID: 101,
+                        avatarURL: nil, replyCount: 0, agreeCount: 0, createdAt: .now),
+                    ThreadSummary(id: 20_269_404, forumName: "其他测试吧", forumID: 93,
+                        title: "身份未知保留帖", summary: "", authorName: "同名作者",
+                        avatarURL: nil, replyCount: 0, agreeCount: 0, createdAt: .now)
+                ]
+                return .init(page: request.page, threads: request.page == 1 ? rows : [], hasMore: false)
+            }
             if request.page == 1,
                failsFirstInitialRequest,
                await state.consumeFirstInitialFailure() {
@@ -289,6 +332,16 @@ enum UITestingFixture {
 
     private struct FixtureDetailService: TiebaReadOnlyServing {
         private let multiPage: Bool
+        private let commentsState = FixtureCommentsState()
+
+        private actor FixtureCommentsState {
+            private var failed = false
+            func failFirstSecondPage() -> Bool {
+                guard !failed else { return false }
+                failed = true
+                return true
+            }
+        }
         private let forum = TiebaForumInfo(
             id: 1, name: "本机测试吧", category: "", subcategory: "", avatarURL: nil,
             slogan: "", memberCount: 0, postCount: 0, threadCount: 0, hasManagers: false
@@ -344,7 +397,29 @@ enum UITestingFixture {
         private func makePost(threadID: Int64, floor: Int, text: String) -> TiebaPost {
             TiebaPost(
                 id: threadID * 10 + Int64(floor), threadID: threadID, floor: floor, authorID: Int64(floor),
-                authorName: "本机用户", createdAt: nil, fragments: [.text(text)], commentCount: 0
+                authorName: "本机用户", createdAt: UITestingFixture.fixtureYesterday, fragments: [.text(text)] +
+                    (ProcessInfo.processInfo.arguments.contains("-ui-testing-rich-body") ?
+                        [.text("\n"), .link(text: "安全示例链接", url: URL(string: "https://example.invalid/fixture")),
+                         .text("\n"), .emojiWithCode(text: "滑稽测试", code: "image_emoticon25"),
+                         .text(" @未知用户 "), .emoji("image_emoticon1000"),
+                         .text(" "), .emojiWithCode(text: "真实回退文字", code: "image_emoticon2")] :
+                    ProcessInfo.processInfo.arguments.contains("-ui-testing-ordered-media") ?
+                        [.text("视频前的内容"), .emoji("image_emoticon99"),
+                         .video(URL(string: "https://tb-video.bdstatic.com/fixture.mp4")),
+                         .text("视频后的内容"), .video(nil)] :
+                    ProcessInfo.processInfo.arguments.contains("-ui-testing-gallery-originals") ?
+                        [.imageWithOriginal(preview: URL(string: "https://fixture.invalid/tieba-gallery-1.png"),
+                                            original: URL(string: "https://tiebapic.baidu.com/fixture-original-1.png")!),
+                         .imageWithOriginal(preview: URL(string: "https://fixture.invalid/tieba-gallery-2.png"),
+                                            original: URL(string: "https://tiebapic.baidu.com/fixture-original-2.png")!),
+                         .image(URL(string: "https://fixture.invalid/tieba-gallery-1.png"))] :
+                    ProcessInfo.processInfo.arguments.contains("-ui-testing-gallery-pull") ?
+                        [.image(URL(string: "https://fixture.invalid/tieba-gallery-1.png")),
+                         .image(URL(string: "https://fixture.invalid/tieba-gallery-2.png"))] :
+                    ProcessInfo.processInfo.arguments.contains("-ui-testing-reading-foundations") ?
+                        [.image(URL(fileURLWithPath: "/nonexistent-tieba-fixture-1.png")),
+                         .image(URL(fileURLWithPath: "/nonexistent-tieba-fixture-2.png"))] : []),
+                commentCount: (ProcessInfo.processInfo.arguments.contains("-ui-testing-nested-comments") || ProcessInfo.processInfo.arguments.contains("-ui-testing-reading-times")) && floor == 1 ? 3 : 0
             )
         }
 
@@ -355,10 +430,77 @@ enum UITestingFixture {
 
         func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage {
             guard matchesFixtureForumName(request.forumName) else { throw TiebaReadOnlyClientError.emptyContent }
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-list-media") {
+                let row = TiebaReadOnlyThread(id: 20_269_801, forumID: 1, forumName: forum.name,
+                    title: "UI 测试吧内媒体帖", summary: "固定吧内媒体", authorName: "本机用户",
+                    replyCount: 1, viewCount: 1, createdAt: nil, updatedAt: nil,
+                    isPinned: false, isGood: request.category == .featured,
+                    listMedia: UITestingFixture.listMediaFixture())
+                return .init(forum: forum, page: page, threads: [row])
+            }
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-local-filters") {
+                let responsePage = TiebaPageInfo(pageSize: 30, currentPage: request.page, totalCount: 2,
+                    totalPage: 2, hasMore: request.page == 1, hasPrevious: request.page > 1)
+                let thread = TiebaReadOnlyThread(id: 20_269_500 + Int64(request.page), forumID: 1, forumName: forum.name,
+                    title: "本机过滤续页测试 \(request.page)", summary: "", authorName: "吧内作者",
+                    replyCount: 0, viewCount: 0, createdAt: nil, updatedAt: nil, isPinned: false,
+                    isGood: request.category == .featured, authorID: 303)
+                return .init(forum: forum, page: responsePage, threads: [thread])
+            }
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-forum-sorting") {
+                let base: Int64 = switch request.category {
+                case .latestReply: 20_261_100
+                case .latestPublished: 20_261_200
+                case .featured: 20_261_300
+                }
+                let responsePage = TiebaPageInfo(pageSize: 30, currentPage: request.page, totalCount: 13,
+                    totalPage: 2, hasMore: request.page == 1, hasPrevious: request.page > 1)
+                let ids = request.page == 1 ? (1...12).map { base + Int64($0) } : [base + 13]
+                let rows = ids.map { id in
+                    TiebaReadOnlyThread(id: id, forumID: 1, forumName: forum.name,
+                        title: "\(request.category.title) 测试帖 \(id - base)", summary: "",
+                        authorName: "本机用户", replyCount: 0, viewCount: 0, createdAt: nil, updatedAt: nil,
+                        isPinned: false, isGood: request.category == .featured)
+                }
+                return TiebaThreadPage(forum: forum, page: responsePage, threads: rows)
+            }
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-reading-foundations") {
+                let responsePage = TiebaPageInfo(pageSize: 30, currentPage: request.page, totalCount: 2,
+                                                totalPage: 2, hasMore: request.page == 1, hasPrevious: request.page > 1)
+                let second = TiebaReadOnlyThread(id: 20_260_799, forumID: 1, forumName: forum.name,
+                                                 title: "第二页测试帖", summary: "", authorName: "本机用户",
+                                                 replyCount: 0, viewCount: 0, createdAt: nil, updatedAt: nil,
+                                                 isPinned: false, isGood: false)
+                return TiebaThreadPage(forum: forum, page: responsePage, threads: request.page == 1 ? [thread] : [thread, second])
+            }
+            if let yesterday = UITestingFixture.fixtureYesterday {
+                let older = Calendar.current.date(byAdding: .year, value: -1, to: yesterday)
+                let timed = TiebaReadOnlyThread(id: thread.id, forumID: 1, forumName: forum.name,
+                    title: thread.title, summary: thread.summary, authorName: thread.authorName,
+                    replyCount: 2, viewCount: 3, createdAt: older, updatedAt: yesterday,
+                    isPinned: false, isGood: request.category == .featured)
+                return TiebaThreadPage(forum: forum, page: page, threads: [timed])
+            }
             return TiebaThreadPage(forum: forum, page: page, threads: [thread])
         }
 
-        func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage { throw TiebaReadOnlyClientError.emptyContent }
+        func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage {
+            guard ProcessInfo.processInfo.arguments.contains("-ui-testing-nested-comments") ||
+                  ProcessInfo.processInfo.arguments.contains("-ui-testing-reading-times"),
+                  request.postID == request.threadID * 10 + 1 else {
+                throw TiebaReadOnlyClientError.invalidResponse
+            }
+            if request.page == 2, await commentsState.failFirstSecondPage() {
+                throw TiebaReadOnlyClientError.httpStatus(503)
+            }
+            let ids: [Int64] = request.page == 1 ? [301, 302] : [302, 303]
+            return .init(page: .init(pageSize: 2, currentPage: request.page, totalCount: 3,
+                                     totalPage: 2, hasMore: request.page == 1, hasPrevious: request.page > 1),
+                         comments: ids.map { id in
+                .init(id: id, postID: request.postID, floor: Int(id - 300), authorID: id,
+                      authorName: "测试评论者", createdAt: UITestingFixture.fixtureYesterday, fragments: [.text("楼中楼测试回复 \(id)")])
+            })
+        }
 
         func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage {
             guard matchesFixtureForumName(request.forumName) else { throw TiebaReadOnlyClientError.emptyContent }
@@ -373,6 +515,21 @@ enum UITestingFixture {
                 isComment: false,
                 createdAt: nil
             )
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-search-categories") {
+                func row(_ id: Int64, _ reply: Bool) -> TiebaSearchResult {
+                    .init(id: id, threadID: thread.id, postID: id, forumName: forum.name,
+                          title: reply ? "测试回复命中" : "测试主题命中", text: "测试搜索样本",
+                          authorName: "搜索用户", isComment: reply, createdAt: nil)
+                }
+                let rows: [TiebaSearchResult] = request.onlyThread ? [result] :
+                    request.page == 1 ? [result, row(20_260_703, true)] :
+                    request.page == 2 ? [row(20_260_704, false)] : [row(20_260_705, true)]
+                return .init(page: .init(pageSize: 30, currentPage: request.page,
+                                         totalCount: request.onlyThread ? 1 : 4,
+                                         totalPage: request.onlyThread ? 1 : 3,
+                                         hasMore: !request.onlyThread && request.page < 3,
+                                         hasPrevious: request.page > 1), results: rows)
+            }
             return TiebaSearchPage(page: page, results: [result])
         }
         func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] { [] }
@@ -397,11 +554,23 @@ enum UITestingFixture {
             avatarURL: nil,
             replyCount: 1,
             agreeCount: 1,
-            createdAt: .now
+            createdAt: UITestingFixture.fixtureYesterday ?? .now
         )
 
         func fetchTopics() async throws -> [HotTopic] { [topic] }
-        func fetchThreads(topic: HotTopic, page: Int) async throws -> [ThreadSummary] { [thread] }
+        func fetchThreads(topic: HotTopic, page: Int) async throws -> [ThreadSummary] {
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-list-media") {
+                let fixture = UITestingFixture.listMediaFixture()
+                // The real hot JSON contract never confirmed an original.
+                let media = ThreadListMedia(images: fixture.images.map {
+                    .init(thumbnail: $0.thumbnail, galleryPreview: $0.galleryPreview, original: nil)
+                }, video: fixture.video)
+                return [ThreadSummary(id: 20_269_802, forumName: "热榜测试吧", title: "热榜媒体测试帖",
+                    summary: "固定样本", authorName: "测试用户", avatarURL: nil, replyCount: 1, agreeCount: 1,
+                    createdAt: UITestingFixture.fixtureYesterday ?? .now, listMedia: media)]
+            }
+            return [thread]
+        }
     }
 }
 #endif

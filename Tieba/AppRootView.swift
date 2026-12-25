@@ -3,7 +3,9 @@ import SwiftUI
 @MainActor
 struct AppRootView: View {
     @State private var selection = AppTab.home
+    @State private var homeReselectRevision = 0
     @State private var readingThemeStore = ReadingThemeStore()
+    @State private var localFilterStore: LocalFilterStore
     @State private var library: LocalProfileLibraryModel
     @State private var accountLogin: AccountLoginModel
     @State private var authenticatedProfile: AuthenticatedProfileModel
@@ -38,12 +40,14 @@ struct AppRootView: View {
         library: LocalProfileLibraryModel,
         detailService: any TiebaReadOnlyServing,
         accountLogin: AccountLoginModel,
-        accountService: (any AuthenticatedTiebaServing)? = nil
+        accountService: (any AuthenticatedTiebaServing)? = nil,
+        localFilterStore: LocalFilterStore? = nil
     ) {
         self.hotFeedModel = hotFeedModel
         self.recommendedPostFeed = recommendedPostFeed
         self.detailService = detailService
         _library = State(initialValue: library)
+        _localFilterStore = State(initialValue: localFilterStore ?? LocalFilterStore())
         _accountLogin = State(initialValue: accountLogin)
         let service = accountService ?? URLSessionAuthenticatedTiebaClient(sessionAccessor: accountLogin)
         _authenticatedProfile = State(initialValue: AuthenticatedProfileModel(service: service, onExpired: { await accountLogin.expire() }, isAccountGenerationCurrent: { generation in accountLogin.state == .authenticated && accountLogin.sessionGeneration == generation }))
@@ -53,7 +57,10 @@ struct AppRootView: View {
     }
 
     var body: some View {
-        TabView(selection: $selection) {
+        TabView(selection: Binding(get: { selection }, set: { next in
+            if next == .home, selection == .home { homeReselectRevision &+= 1 }
+            else { selection = next }
+        })) {
             Tab("首页", systemImage: "house", value: .home) {
                 HotFeedView(
                     model: hotFeedModel,
@@ -62,7 +69,9 @@ struct AppRootView: View {
                     detailService: detailService,
                     loginModel: accountLogin,
                     favoritesModel: accountLogin.state == .authenticated ? authenticatedFavorites : nil,
-                    accountGeneration: accountLogin.state == .authenticated ? accountLogin.sessionGeneration : nil
+                    accountGeneration: accountLogin.state == .authenticated ? accountLogin.sessionGeneration : nil,
+                    isHomeSelected: selection == .home,
+                    reselectRevision: homeReselectRevision
                 )
                     .accessibilityIdentifier("tab-home")
             }
@@ -116,6 +125,7 @@ struct AppRootView: View {
         .tint(readingThemeStore.theme.palette.accent)
         .preferredColorScheme(readingThemeStore.theme.preferredColorScheme)
         .environment(\.readingThemeStore, readingThemeStore)
+        .environment(\.localFilterStore, localFilterStore)
         .onChange(of: accountLogin.sessionGeneration) { _, _ in
             authenticatedProfile.clear()
             followedForums.clear()

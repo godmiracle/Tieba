@@ -52,7 +52,7 @@ struct FollowedForumsPage: Equatable, Sendable {
 struct AuthenticatedFavoriteThread: Identifiable, Equatable, Sendable {
     let thread: ThreadSummary
     let postID: Int64?
-    let savedAt: Date
+    let savedAt: Date?
 
     var id: Int64 { thread.id }
 }
@@ -102,7 +102,7 @@ struct AuthenticatedMessage: Identifiable, Equatable, Sendable {
     let threadID: Int64?
     let postID: Int64?
     let threadTitle: String
-    let createdAt: Date
+    let createdAt: Date?
     let isComment: Bool
 
     var threadSummary: ThreadSummary? {
@@ -117,7 +117,7 @@ struct AuthenticatedMessage: Identifiable, Equatable, Sendable {
             avatarURL: senderAvatarURL,
             replyCount: 0,
             agreeCount: 0,
-            createdAt: createdAt
+            createdAt: nil
         )
     }
 }

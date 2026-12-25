@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 struct ProfileLibraryView: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
+    @Environment(\.localFilterStore) private var localFilterStore
     @Bindable var library: LocalProfileLibraryModel
     private let detailService: any TiebaReadOnlyServing
     private let loginModel: AccountLoginModel
@@ -36,6 +37,13 @@ struct ProfileLibraryView: View {
                 if let profileModel, let accountGeneration { AuthenticatedProfileHeader(model: profileModel, generation: accountGeneration) }
                 Section("本机资料") {
                     NavigationLink {
+                        PublicThreadLinkView(library: library, service: detailService,
+                            loginModel: loginModel, favoritesModel: favoritesModel, accountGeneration: accountGeneration)
+                    } label: {
+                        Label("打开帖子链接", systemImage: "link")
+                    }
+                    .accessibilityIdentifier("profile-public-link-entry")
+                    NavigationLink {
                         ProfileFavoritesView(
                             model: favoritesModel,
                             generation: accountGeneration,
@@ -47,8 +55,11 @@ struct ProfileLibraryView: View {
                         ProfileLibraryEntryRow(
                             title: "我的收藏",
                             systemImage: "bookmark",
-                            count: favoritesModel?.favorites.count ?? 0,
-                            description: favoritesModel == nil ? "登录后同步" : "贴吧收藏"
+                            count: favoritesModel.flatMap { model in
+                                model.state == .loaded || model.state == .empty ? model.favorites.count : nil
+                            },
+                            description: favoritesModel == nil ? "登录后同步" :
+                                (favoritesModel?.hasMore == true ? "已加载的贴吧收藏" : "贴吧收藏")
                         )
                     }
                     .accessibilityIdentifier("profile-favorites-entry")
@@ -66,14 +77,22 @@ struct ProfileLibraryView: View {
                         ProfileLibraryEntryRow(
                             title: "浏览记录",
                             systemImage: "clock",
-                            count: library.browsingRecords.count,
-                            description: "最近打开的帖子"
+                            count: library.isReadOnly ? nil : library.browsingRecords.count,
+                            description: library.isReadOnly ? "本机记录无法读取，已保护" : "最近打开的帖子"
                         )
                     }
                     .accessibilityIdentifier("profile-browsing-entry")
                 }
 
                 Section("阅读设置") {
+                    NavigationLink {
+                        LocalFilterSettingsView()
+                    } label: {
+                        ProfileLibraryEntryRow(title: "本机屏蔽", systemImage: "eye.slash",
+                            count: localFilterStore.isReadOnly ? nil : localFilterStore.rules.count, description: "关键词、用户和贴吧")
+                    }
+                    .accessibilityIdentifier("profile-local-filters-entry")
+
                     Picker("阅读主题", selection: themeSelection) {
                         ForEach(ReadingTheme.allCases) { theme in
                             Label(theme.title, systemImage: theme.systemImage)
@@ -82,6 +101,10 @@ struct ProfileLibraryView: View {
                     }
                     .pickerStyle(.menu)
                     .accessibilityIdentifier("profile-reading-theme-picker")
+                }
+
+                Section("关于") {
+                    TiebaVersionRow()
                 }
 
                 if loginModel.state == .authenticated {
@@ -101,7 +124,7 @@ struct ProfileLibraryView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("本机资料", systemImage: "ellipsis.circle") {
                         Button("清空浏览记录", role: .destructive) { clearConfirmation = .browsing }
-                            .disabled(library.browsingRecords.isEmpty)
+                            .disabled(library.isReadOnly || library.browsingRecords.isEmpty)
                     }
                     .accessibilityIdentifier("profile-library-actions")
                 }
@@ -175,6 +198,8 @@ private enum LocalProfileRecordsKind: Hashable {
 private struct LocalProfileRecordsView: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
     let kind: LocalProfileRecordsKind
+    @State private var query = ""
+    @State private var confirmsClear = false
     @Bindable var library: LocalProfileLibraryModel
     private let detailService: any TiebaReadOnlyServing
     private let loginModel: AccountLoginModel
@@ -206,16 +231,42 @@ private struct LocalProfileRecordsView: View {
         .listStyle(.insetGrouped)
         .readingListAppearance(theme)
         .navigationTitle(kind.title)
+        .searchable(text: $query, prompt: "搜索标题、贴吧或作者")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("清空", role: .destructive) { confirmsClear = true }
+                    .disabled(library.isReadOnly || library.browsingRecords.isEmpty)
+                    .accessibilityIdentifier("profile-browsing-clear")
+            }
+        }
+        .confirmationDialog("清空全部浏览记录？", isPresented: $confirmsClear, titleVisibility: .visible) {
+            Button("清空浏览记录", role: .destructive) { library.clearBrowsingRecords() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("仅清空浏览记录，不影响手动标记、自动阅读位置、屏蔽或贴吧收藏。")
+        }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(kind.listAccessibilityIdentifier)
     }
 
     @ViewBuilder
     private var browsingContent: some View {
-        if library.browsingRecords.isEmpty {
+        if library.isReadOnly {
+            ContentUnavailableView {
+                Label("本机浏览记录无法读取", systemImage: "exclamationmark.shield")
+            } description: {
+                Text("已停止写入以保护原数据。不会将不可读记录当作空记录。")
+            } actions: {
+                Button("重新读取") { library.reloadBrowsingRecords() }
+            }
+            .accessibilityIdentifier("profile-browsing-readonly")
+        } else if library.browsingRecords.isEmpty {
             ContentUnavailableView("暂无浏览记录", systemImage: "clock", description: Text("成功打开的帖子会保存在本机。"))
                 .accessibilityIdentifier("profile-browsing-empty")
+        } else if library.browsingRecords(matching: query).isEmpty {
+            ContentUnavailableView.search(text: query)
         } else {
-            ForEach(library.browsingRecords) { record in
+            ForEach(library.browsingRecords(matching: query)) { record in
                 NavigationLink {
                     NativeThreadDetailView(
                         thread: record.snapshot.threadSummary,
@@ -226,9 +277,13 @@ private struct LocalProfileRecordsView: View {
                         accountGeneration: accountGeneration
                     )
                 } label: {
-                    ProfileLibraryThreadRow(thread: record.snapshot.threadSummary, timestamp: record.lastViewedAt)
+                    ProfileLibraryThreadRow(thread: record.snapshot.threadSummary, timestamp: record.lastViewedAt, kind: .reading)
                 }
                 .accessibilityIdentifier("profile-browsing-row-\(record.id)")
+                .swipeActions {
+                    Button("删除", role: .destructive) { library.removeBrowsingRecords(ids: [record.id]) }
+                        .accessibilityLabel("删除此浏览记录")
+                }
             }
         }
     }
@@ -238,7 +293,7 @@ private struct ProfileLibraryEntryRow: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
     let title: String
     let systemImage: String
-    let count: Int
+    let count: Int?
     let description: String
 
     private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
@@ -254,7 +309,7 @@ private struct ProfileLibraryEntryRow: View {
                 Text(title)
                     .font(.headline)
                     .foregroundStyle(palette.primaryText)
-                Text("\(count) 条 · \(description)")
+                Text(count.map { "\($0) 条 · \(description)" } ?? description)
                     .font(.subheadline)
                     .foregroundStyle(palette.secondaryText)
             }
@@ -335,7 +390,7 @@ private struct ProfileFavoritesView: View {
                             accountGeneration: generation
                         )
                     } label: {
-                        ProfileLibraryThreadRow(thread: record.thread, timestamp: record.savedAt)
+                        ProfileLibraryThreadRow(thread: record.thread, timestamp: record.savedAt, kind: .recorded)
                     }
                     .accessibilityIdentifier("profile-favorite-row-\(record.id)")
                 }
@@ -380,7 +435,8 @@ private struct ProfileFavoritesView: View {
 private struct ProfileLibraryThreadRow: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
     let thread: ThreadSummary
-    let timestamp: Date
+    let timestamp: Date?
+    let kind: TiebaTimestampKind
 
     private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
 
@@ -389,9 +445,9 @@ private struct ProfileLibraryThreadRow: View {
             Text(thread.title).font(.headline).foregroundStyle(palette.primaryText).lineLimit(2)
             if !thread.summary.isEmpty { Text(thread.summary).font(.subheadline).foregroundStyle(palette.secondaryText).lineLimit(2) }
             HStack {
-                Text(thread.forumName + "吧")
+                if !thread.forumName.isEmpty { Text(thread.forumName + "吧") }
                 Spacer()
-                Text(timestamp, style: .relative)
+                TiebaTimestampText(date: timestamp, kind: kind)
             }
             .font(.caption)
             .foregroundStyle(palette.secondaryText)

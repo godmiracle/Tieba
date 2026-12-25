@@ -124,8 +124,8 @@ struct URLSessionTiebaReadOnlyClient: TiebaReadOnlyServing {
                 throw TiebaReadOnlyClientError.invalidResponse
             }
             return value
-        case .comments:
-            guard let value = try decoder.decodeCommentPage(from: decodedData) as? Response else {
+        case let .comments(commentRequest):
+            guard let value = try decoder.decodeCommentPage(from: decodedData, request: commentRequest) as? Response else {
                 throw TiebaReadOnlyClientError.invalidResponse
             }
             return value

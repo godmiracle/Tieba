@@ -10,18 +10,7 @@ enum ThreadNavigationPolicy {
     /// Safari 阅读器的入口比页面内导航更严格：只接受由 `ThreadSummary` 生成的
     /// 公开帖子地址，避免把 App Store、下载或任意贴吧页面作为读帖目标。
     static func isAllowedThreadURL(_ url: URL) -> Bool {
-        guard
-            url.scheme?.lowercased() == "https",
-            url.host?.lowercased() == "tieba.baidu.com"
-        else {
-            return false
-        }
-
-        let components = url.pathComponents
-        guard components.count == 3, components[1] == "p" else {
-            return false
-        }
-        return !components[2].isEmpty && components[2].allSatisfy(\.isNumber)
+        PublicTiebaThreadRoute.parse(url.absoluteString) != nil
     }
 
     static func decision(

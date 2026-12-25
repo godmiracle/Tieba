@@ -69,6 +69,160 @@ final class TiebaUITests: XCTestCase {
     }
 
     @MainActor
+    func testHomeChannelSwipesAndTabReselectKeepPositions() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-recommendation-multi-page"])
+        let segments = app.segmentedControls["home-content-source"]
+        let recommended = segments.buttons["推荐"]
+        let hot = segments.buttons["热榜"]
+        let first = app.descendants(matching: .any)["recommended-thread-row-20260729"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertTrue(recommended.isSelected)
+
+        // Vertical drags must scroll the recommendation feed without switching.
+        let collection = app.collectionViews.firstMatch
+        let list = app.tables.firstMatch.exists ? app.tables.firstMatch :
+            (collection.exists ? collection : app.scrollViews.firstMatch)
+        XCTAssertTrue(list.exists)
+        list.swipeUp()
+        list.swipeUp()
+        XCTAssertTrue(recommended.isSelected)
+        XCTAssertFalse(first.isHittable, "Recommendation was not actually scrolled.")
+        let rowCandidates = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "recommended-thread-row-"))
+        let marker = try XCTUnwrap(rowCandidates.allElementsBoundByIndex.first {
+            $0.isHittable && $0.frame.midY > app.frame.height * 0.35 && $0.frame.midY < app.frame.height * 0.75
+        })
+        let markerID = marker.identifier
+        let originalY = marker.frame.midY
+        marker.swipeLeft()
+        let hotSelected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in hot.isSelected }, object: hot)
+        wait(for: [hotSelected], timeout: 8)
+        let hotRow = app.descendants(matching: .any)["thread-row-20260728"].firstMatch
+        XCTAssertTrue(hotRow.waitForExistence(timeout: 8) && hotRow.isHittable)
+        XCTAssertFalse(app.descendants(matching: .any)[markerID].firstMatch.isHittable, "Inactive cached source must not receive touches.")
+        hotRow.swipeLeft()
+        XCTAssertTrue(hot.isSelected, "Hot is the last channel; never wrap to recommendation.")
+
+        // The horizontal topic strip and its tap action own their own gestures.
+        let topicStrip = app.descendants(matching: .any)["home-hot-topic-strip"].firstMatch
+        XCTAssertTrue(topicStrip.waitForExistence(timeout: 5))
+        topicStrip.swipeRight()
+        XCTAssertTrue(hot.isSelected, "Dragging the topic strip must not switch sources.")
+        let topic = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "热榜第")).firstMatch
+        XCTAssertTrue(topic.exists); topic.tap()
+        XCTAssertTrue(hot.isSelected)
+        hotRow.swipeRight()
+        let recommendationSelected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in recommended.isSelected }, object: recommended)
+        wait(for: [recommendationSelected], timeout: 8)
+        let restored = app.descendants(matching: .any)[markerID].firstMatch
+        XCTAssertTrue(restored.waitForExistence(timeout: 5) && restored.isHittable)
+        XCTAssertLessThan(abs(restored.frame.midY - originalY), 30)
+        XCTAssertFalse(first.isHittable)
+
+        // Returning from a different native tab keeps the active feed position.
+        app.tabBars.buttons["我的"].tap()
+        app.tabBars.buttons["首页"].tap()
+        XCTAssertTrue(restored.waitForExistence(timeout: 5) && restored.isHittable)
+        XCTAssertLessThan(abs(restored.frame.midY - originalY), 30)
+        XCTAssertTrue(recommended.isSelected && !first.isHittable)
+
+        // A second tap on the already-selected native tab is the only reset.
+        app.tabBars.buttons["首页"].tap()
+        let top = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: first)
+        wait(for: [top], timeout: 5)
+        XCTAssertTrue(recommended.isSelected)
+        hot.tap()
+        XCTAssertTrue(hotRow.waitForExistence(timeout: 5))
+        app.tabBars.buttons["首页"].tap()
+        XCTAssertTrue(hot.isSelected, "Reselecting the tab must never switch sources.")
+    }
+
+    @MainActor
+    func testGalleryPullDismissPreservesPageZoomAndReadingPosition() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-gallery-pull"])
+        app.tabBars.buttons["我的"].tap()
+        app.descendants(matching: .any)["profile-browsing-entry"].firstMatch.tap()
+        let history = app.descendants(matching: .any)["profile-browsing-row-20260700"].firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 5)); history.tap()
+        let thumb = app.buttons["thread-image-202607001-0"]
+        XCTAssertTrue(thumb.waitForExistence(timeout: 8))
+        for _ in 0..<3 where !thumb.isHittable { app.swipeUp() }
+        XCTAssertTrue(thumb.isHittable)
+        let originalY = thumb.frame.midY
+        thumb.tap()
+        let close = app.buttons["thread-gallery-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        let first = app.descendants(matching: .any)["thread-gallery-image-0"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        func drag(_ dy: CGFloat) {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48))
+            let end = start.withOffset(CGVector(dx: 0, dy: dy))
+            start.press(forDuration: 0.1, thenDragTo: end)
+        }
+        drag(50)
+        XCTAssertTrue(close.exists, "Short pull rebounds")
+        drag(-200)
+        XCTAssertTrue(close.exists, "Upward drag stays")
+        app.swipeLeft()
+        let indicator = app.staticTexts["thread-gallery-index"]
+        let page = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "2 / 2"), object: indicator)
+        wait(for: [page], timeout: 5)
+        let second = app.descendants(matching: .any)["thread-gallery-image-1"].firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        app.swipeRight()
+        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "1 / 2"), object: indicator)], timeout: 5)
+        XCTAssertTrue(close.exists, "Gallery right swipe must stay in the gallery rather than pop detail.")
+        app.swipeLeft()
+        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "2 / 2"), object: indicator)], timeout: 5)
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        second.doubleTap()
+        let zoom = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "200%"), object: second)
+        wait(for: [zoom], timeout: 5)
+        drag(240)
+        XCTAssertTrue(close.exists, "Zoomed drag must pan rather than dismiss")
+        XCTAssertEqual(indicator.label, "2 / 2")
+        second.doubleTap()
+        let reset = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "100%"), object: second)
+        wait(for: [reset], timeout: 5)
+        drag(260)
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: close)
+        wait(for: [gone], timeout: 5)
+        XCTAssertTrue(thumb.waitForExistence(timeout: 5))
+        XCTAssertLessThan(abs(thumb.frame.midY - originalY), 10)
+    }
+
+    @MainActor
+    func testReadingFoundationsForumPaginationAndHistory() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-reading-foundations"])
+        app.descendants(matching: .any)["home-search-entry"].firstMatch.tap()
+        let query = app.textFields["search-query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 5))
+        query.tap(); query.typeText("fixture")
+        app.buttons["search-submit"].tap()
+        let forum = app.descendants(matching: .any)["search-forum-result-1"].firstMatch
+        XCTAssertTrue(forum.waitForExistence(timeout: 5)); forum.tap()
+        let more = app.buttons["forum-threads-more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5)); more.tap()
+        let second = app.descendants(matching: .any)["forum-thread-row-20260799"].firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertFalse(more.exists)
+        second.tap()
+        let image = app.buttons["thread-image-202607991-0"]
+        XCTAssertTrue(image.waitForExistence(timeout: 5)); image.tap()
+        XCTAssertTrue(app.buttons["thread-gallery-close"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["图片加载失败"].waitForExistence(timeout: 5))
+        app.buttons["thread-gallery-close"].tap()
+        app.tabBars.buttons["我的"].tap()
+        app.descendants(matching: .any)["profile-browsing-entry"].firstMatch.tap()
+        let history = app.descendants(matching: .any)["profile-browsing-row-20260799"].firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+        history.swipeLeft()
+        app.buttons["删除此浏览记录"].tap()
+        XCTAssertFalse(history.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["profile-browsing-row-20260700"].firstMatch.exists)
+    }
+
+    @MainActor
     func testHomeSearchFindsForumAndOpensForumThreads() throws {
         let app = launchFixtureApp()
 
@@ -97,6 +251,90 @@ final class TiebaUITests: XCTestCase {
                 .firstMatch.waitForExistence(timeout: 5),
             "贴吧搜索结果未进入主题列表"
         )
+    }
+
+    @MainActor
+    func testSearchCategoriesFilterRawPagesAndLocalHistoryRestoresDraftOnly() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-search-categories"])
+        let entry = app.descendants(matching: .any)["home-search-entry"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5)); entry.tap()
+        let query = app.textFields["search-query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "Dedicated search entry should focus the field.")
+        app.segmentedControls["search-kind"].buttons["帖子"].tap()
+        let forum = app.textFields["search-forum-name"]
+        forum.tap(); forum.typeText("fixture")
+        query.tap(); query.typeText("category")
+        app.buttons["search-submit"].tap()
+
+        let category = app.segmentedControls["search-post-category"]
+        let all = category.buttons["全部"]
+        let topic = category.buttons["主题"]
+        let reply = category.buttons["回复"]
+        let themeRow = app.descendants(matching: .any)["search-result-20260702"].firstMatch
+        let replyRow = app.descendants(matching: .any)["search-result-20260703"].firstMatch
+        XCTAssertTrue(themeRow.waitForExistence(timeout: 8))
+        XCTAssertTrue(replyRow.waitForExistence(timeout: 5) && all.isSelected)
+        topic.tap()
+        XCTAssertTrue(themeRow.waitForExistence(timeout: 5) && topic.isSelected)
+        XCTAssertFalse(replyRow.exists)
+        themeRow.swipeLeft()
+        let replySelected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in reply.isSelected }, object: reply)
+        wait(for: [replySelected], timeout: 8)
+        XCTAssertTrue(replyRow.waitForExistence(timeout: 8))
+        XCTAssertFalse(themeRow.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["search-local-reply-filter"].firstMatch.exists)
+        let more = app.buttons["search-load-more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5)); more.tap()
+        XCTAssertTrue(more.waitForExistence(timeout: 5), "A raw page without replies must not terminate pagination.")
+        XCTAssertTrue(replyRow.exists)
+        XCTAssertFalse(app.descendants(matching: .any)["search-result-20260704"].firstMatch.exists)
+        more.tap()
+        let secondReply = app.descendants(matching: .any)["search-result-20260705"].firstMatch
+        XCTAssertTrue(secondReply.waitForExistence(timeout: 5))
+        XCTAssertFalse(more.exists)
+        replyRow.swipeRight()
+        let topicSelected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in topic.isSelected }, object: topic)
+        wait(for: [topicSelected], timeout: 8)
+        XCTAssertTrue(themeRow.waitForExistence(timeout: 5) && !replyRow.exists)
+        all.tap()
+        XCTAssertTrue(replyRow.waitForExistence(timeout: 5) && themeRow.exists)
+
+        app.buttons["search-clear-query"].tap()
+        let saved = app.buttons["search-history-entry-category"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        XCTAssertFalse(themeRow.exists)
+        saved.tap()
+        XCTAssertEqual(query.value as? String, "category")
+        XCTAssertFalse(themeRow.exists, "History restores draft only; no automatic network search.")
+        app.buttons["search-history-delete-category"].tap()
+        XCTAssertFalse(saved.exists)
+    }
+
+    @MainActor
+    func testSearchKeepsSubmittedContextWhenDraftChangesAndClearResets() throws {
+        let app = launchFixtureApp()
+        let entry = app.descendants(matching: .any)["home-search-entry"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5)); entry.tap()
+        let picker = app.segmentedControls["search-kind"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5)); picker.buttons["帖子"].tap()
+        let forum = app.textFields["search-forum-name"]
+        let query = app.textFields["search-query"]
+        XCTAssertTrue(forum.waitForExistence(timeout: 5))
+        forum.tap(); forum.typeText("fixture")
+        query.tap(); query.typeText("first")
+        app.buttons["search-submit"].tap()
+        let result = app.descendants(matching: .any)["search-result-20260702"].firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        query.tap(); query.typeText(" draft")
+        let context = app.descendants(matching: .any)["search-submitted-context"].firstMatch
+        XCTAssertTrue(context.waitForExistence(timeout: 5))
+        XCTAssertTrue(context.label.contains("fixture吧 · first"))
+        XCTAssertTrue(result.exists, "Existing rows remain explicitly attributed to submitted search.")
+        app.buttons["search-clear-query"].tap()
+        XCTAssertFalse(result.exists)
+        XCTAssertFalse(context.exists)
+        XCTAssertFalse(app.buttons["search-submit"].isEnabled)
     }
 
     @MainActor
@@ -186,6 +424,77 @@ final class TiebaUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(nativeReader.waitForExistence(timeout: 5), "推荐帖子未进入原生帖子详情")
         XCTAssertFalse(app.otherElements["web-reading-surface"].exists, "推荐帖子不应回退到网页阅读器")
+    }
+
+    @MainActor
+    func testNativeContentPopFromRecommendationRetainsDeepReadingPosition() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-recommendation-multi-page"])
+        let first = app.descendants(matching: .any)["recommended-thread-row-20260729"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        let table = app.tables.firstMatch
+        let collection = app.collectionViews.firstMatch
+        let list = table.exists ? table : (collection.exists ? collection : app.scrollViews.firstMatch)
+        XCTAssertTrue(list.exists)
+        let second = app.descendants(matching: .any)["recommended-thread-row-20260740"].firstMatch
+        list.swipeUp(); list.swipeUp()
+        for _ in 0..<4 where !second.isHittable { list.swipeUp() }
+        XCTAssertTrue(second.waitForExistence(timeout: 8) && second.isHittable)
+        XCTAssertFalse(first.isHittable)
+        let position = second.frame.midY
+        second.tap()
+        let detail = app.descendants(matching: .any)["native-thread-detail"].firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        // A vertical scroll, deliberately slow ~40pt trial drag and then an
+        // opposite direction must not trigger a native navigation pop.
+        detail.swipeUp()
+        XCTAssertTrue(detail.exists)
+        detail.coordinate(withNormalizedOffset: .init(dx: 0.48, dy: 0.52)).press(forDuration: 0.05,
+            thenDragTo: detail.coordinate(withNormalizedOffset: .init(dx: 0.58, dy: 0.52)),
+            withVelocity: .slow, thenHoldForDuration: 0.25)
+        XCTAssertTrue(detail.exists, "Short slow exploratory drag should cancel.")
+        detail.coordinate(withNormalizedOffset: .init(dx: 0.76, dy: 0.52)).press(forDuration: 0.05,
+            thenDragTo: detail.coordinate(withNormalizedOffset: .init(dx: 0.22, dy: 0.52)))
+        XCTAssertTrue(detail.exists)
+        detail.coordinate(withNormalizedOffset: .init(dx: 0.25, dy: 0.52)).press(forDuration: 0.05,
+            thenDragTo: detail.coordinate(withNormalizedOffset: .init(dx: 0.94, dy: 0.52)))
+        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: detail)], timeout: 8)
+        XCTAssertTrue(second.waitForExistence(timeout: 8) && second.isHittable)
+        XCTAssertEqual(second.frame.midY, position, accuracy: 20)
+        XCTAssertFalse(first.isHittable, "Native pop should not reset the recommendation feed to top.")
+        XCTAssertTrue(app.segmentedControls["home-content-source"].buttons["推荐"].isSelected)
+    }
+
+    @MainActor
+    func testNativeContentPopFromForumThreadReturnsOnlyToForum() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-reading-foundations"])
+        app.descendants(matching: .any)["home-search-entry"].firstMatch.tap()
+        let query = app.textFields["search-query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 5))
+        query.tap(); query.typeText("fixture")
+        app.buttons["search-submit"].tap()
+        let forum = app.descendants(matching: .any)["search-forum-result-1"].firstMatch
+        XCTAssertTrue(forum.waitForExistence(timeout: 5)); forum.tap()
+        let more = app.buttons["forum-threads-more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5)); more.tap()
+        let row = app.descendants(matching: .any)["forum-thread-row-20260799"].firstMatch
+        for _ in 0..<4 where !row.isHittable { app.swipeUp() }
+        XCTAssertTrue(row.waitForExistence(timeout: 5) && row.isHittable)
+        let position = row.frame.midY
+        row.tap()
+        let detail = app.descendants(matching: .any)["native-thread-detail"].firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        detail.coordinate(withNormalizedOffset: .init(dx: 0.25, dy: 0.52)).press(forDuration: 0.05,
+            thenDragTo: detail.coordinate(withNormalizedOffset: .init(dx: 0.94, dy: 0.52)))
+        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: detail)], timeout: 8)
+        // Exactly one level popped. The forum's paginated row stays visible.
+        XCTAssertTrue(row.waitForExistence(timeout: 8) && row.isHittable)
+        XCTAssertEqual(row.frame.midY, position, accuracy: 20)
+        XCTAssertFalse(more.exists)
+        XCTAssertFalse(query.isHittable, "Returning the post must not also pop the forum.")
+        // Explicit system navigation back still returns to the search results.
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(forum.waitForExistence(timeout: 8))
+        XCTAssertEqual(query.value as? String, "fixture")
     }
 
     @MainActor
