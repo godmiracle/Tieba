@@ -72,5 +72,9 @@
 - [x] 自动可见楼层续读和手动标记独立、历史损坏保护、严格原生公开链接入口。194/194 单测、10/10 真机 Mock UI、加强版自动恢复 1/1 通过，见 [第一手验收](reading-stage2.md)。真实收藏账号写与不支持地址未验证。
 
 ### P2 开发版本、主线 IPA（候选）
-- [ ] App target Debug/Release 0.1.0 (2)，我的→关于真实 Bundle 版本，新增缺失/非法字段测试及 Mock UI；等待统一 15 Pro 设备验收。
+- [x] App target Debug/Release 0.1.0 (2)，我的→关于真实 Bundle 版本，新增缺失/非法字段测试及 Mock UI; 196/196 unit + 3/3 device UI PASS.
 - [ ] 用户确认合 main 后，由标准 xcode-27 ARM64 hosted runner 仅 main push 生成未签名 ARM64 IPA 及完整性 manifest。候选 YAML、shell、project/scheme 静态检查通过；首次云端实际构建、artifact 下载与校验待验。无自动 Release/证书/写账号；runner 不可用明确记录。
+
+### Stage 3 设备验收更新（2026-12-26）
+- [x] 0.1.0 (2) 实际生成 Bundle、我的关于入口、正常签名 Release 真机安装和设备版本确认。完整 196/196 单元及 3/3 真机 Mock UI（其余两项为 Stage2 自动恢复/公开链接回归）通过。
+- [ ] 依用户批准的阶段次序合 main，观察首次标准 Xcode27 runner 的未签名 IPA 任务并核验实际下载内容；ARM 容量、云构建及 artifact 尚未执行，不提前勾选。

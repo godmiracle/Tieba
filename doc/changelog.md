@@ -78,3 +78,8 @@
 - 主线仅 push main 触发标准 xcode-27 ARM64 runner；固定与本机已经验收一致的 Xcode27.3/27C47、iPhoneOS27.3 SDK，SwiftProtobuf锁定。Github 官方镜像明确 Intel 未提供 Xcode27，ARM容量仍可能受限。官方 checkout v7.0.1 / upload-artifact v7.0.2 固定已核对 release commit SHA；只读 permissions、queue:max、无签名秘密、无模拟器、无自动 release。
 - 共享 Tieba scheme 显式含 App/Unit/UI targets；脚本严格 main guard、校验确切SHA、版本/架构/最小系统、无签名/描述文件、zip完整性，产物附 SHA256SUMS + manifest（版本、commit、Xcode/SDK、run）；14天保留。未签名 IPA 需用户自行有效签名才能安装。
 - 已通过静态 project plist/版本、scheme XML、YAML trigger/pin/queue、shell syntax 和本地执行 guard；未编译或运行单测/UI，未操作设备、未触发 Actions、未合 main。待前两阶段验收后统一真机，再经用户批准合 main；首次实际 Actions 结果单独记录，不预称成功。
+
+2026-12-26（Stage 3 开发版本与 CI 候选，实际真机验收）
+- 精确代码/测试树 d7667b842d4920fce387cd6ef08f277b547e36ee，commit 345acd99127fe60718e01601163d8b8a8cd9eef9。iPhone 15 Pro Debug TEST BUILD SUCCEEDED；196/196 全部单元测试（37 suites）、3/3 实际入口 Mock UI，199/199，TEST EXECUTE SUCCEEDED。关于版本 6.306s、Stage2 自动锚点续读 37.405s、严格公开帖链接入口 18.507s。T7 结果 development-version-014117.xcresult；未启用模拟器，单位宿主及 UI 使用隔离 fixture，未执行真实账户写入或外发。
+- 同一源码正常签名 Release BUILD SUCCEEDED、codesign 严格验证通过，真实生成的 Info.plist 与指定 15 Pro 原位覆盖安装后设备查询均为 com.godmiracle.Tieba 0.1.0 (2)，最低 iOS 27.0。正常启动并精确查询目标 PID 成功。Release executable SHA-256 e7eafedca4910859059d0875c88dff38522d1959dac10c9c9899e370e3bde698。未清除用户资料、不触其他设备，不正式发布。
+- CI 静态检查：Debug/Release 项目配置一致、共享 scheme 实际完成 App/Unit/UI 构建、YAML main-only/queue:max/官方 SHA pin/read permission、bash -n、脚本 executable 100755，全部通过。尚未执行云端主线构建、生成或下载未签名 IPA；待合 main 后确认实际 Actions 结果，不把签名真机包或静态验证冒称云产物。
