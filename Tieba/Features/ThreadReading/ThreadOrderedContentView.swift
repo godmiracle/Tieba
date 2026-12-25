@@ -40,7 +40,7 @@ struct ThreadOrderedContentView: View {
                 case .image(let index):
                     if images.indices.contains(index) {
                         Button { presentation = .images(index) } label: {
-                            ThreadBoundedImage(url: images[index].preview) { phase in
+                            ThreadBoundedImage(url: images[index].preview, useInlinePreview: true) { phase in
                                 switch phase {
                                 case .empty: ProgressView().tint(palette.accent)
                                 case .success(let image): image.resizable().scaledToFit()
