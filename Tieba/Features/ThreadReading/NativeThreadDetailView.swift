@@ -14,6 +14,7 @@ struct NativeThreadDetailView: View {
     private let accountGeneration: Int?
     @State private var favoriteError: String?
     @State private var isShowingScrollToTop = false
+    @State private var selectedComments: NativeThreadCommentsModel?
 
     private var theme: ReadingTheme { readingThemeStore.theme }
 
@@ -128,6 +129,9 @@ struct NativeThreadDetailView: View {
             }
             recordSuccessfulVisitIfNeeded()
         }
+        .sheet(item: $selectedComments) { comments in
+            NativeThreadCommentsView(model: comments)
+        }
         .onChange(of: model.state) { _, _ in recordSuccessfulVisitIfNeeded() }
         .alert(
             "收藏操作失败",
@@ -161,7 +165,9 @@ struct NativeThreadDetailView: View {
 
                     Section {
                         ForEach(model.posts) { post in
-                            NativeThreadPostRow(post: post)
+                            NativeThreadPostRow(post: post, canOpenComments: model.canOpenComments(for: post), openComments: {
+                                selectedComments = model.commentsModel(for: post)
+                            })
                                 .id(post.id)
                         }
 
@@ -241,6 +247,8 @@ private struct ThreadDetailScrollState: Equatable {
 private struct NativeThreadPostRow: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
     let post: TiebaPost
+    let canOpenComments: Bool
+    let openComments: () -> Void
     @State private var imageSelection: ThreadImageSelection?
     private var imageURLs: [URL] {
         post.fragments.compactMap { fragment in
@@ -287,6 +295,18 @@ private struct NativeThreadPostRow: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("查看楼层图片 \(index + 1)")
                 .accessibilityIdentifier("thread-image-\(post.id)-\(index)")
+            }
+
+            if canOpenComments {
+                Button(action: openComments) {
+                    Label("查看 \(post.commentCount) 条楼中楼", systemImage: "bubble.left.and.bubble.right")
+                        .font(.subheadline)
+                        .foregroundStyle(palette.accent)
+                        .frame(minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("thread-comments-\(post.id)")
             }
 
             if let createdAt = post.createdAt {
@@ -337,7 +357,7 @@ enum ThreadGalleryDragPolicy {
     }
 }
 
-private struct ThreadImageGallery: View {
+struct ThreadImageGallery: View {
     let urls: [URL]
     @State var index: Int
     @Environment(\.dismiss) private var dismiss
@@ -481,11 +501,11 @@ private struct ThreadZoomImage: View {
 
 // AsyncImage can remain in .empty indefinitely (e.g. unsupported file URLs).
 // Bound the visible loading state; changing the gallery request recreates it.
-private enum ThreadImagePhase {
+enum ThreadImagePhase {
     case empty, success(Image), failure
 }
 
-private struct ThreadBoundedImage<Content: View>: View {
+struct ThreadBoundedImage<Content: View>: View {
     let url: URL
     @ViewBuilder let content: (ThreadImagePhase) -> Content
     @State private var timedOut = false

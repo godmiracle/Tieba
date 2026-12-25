@@ -34,9 +34,18 @@ struct TiebaReadOnlyResponseDecoder {
         )
     }
 
-    func decodeCommentPage(from data: Data) throws -> TiebaCommentPage {
+    func decodeCommentPage(from data: Data, request: TiebaCommentPageRequest? = nil) throws -> TiebaCommentPage {
         let response = try TBProtoPbFloorResIdl(serializedData: data)
         try response.error.throwIfNeeded()
+        // A default/empty protobuf envelope is not evidence of an empty floor.
+        guard response.data.post.id > 0 else { throw TiebaReadOnlyClientError.invalidResponse }
+        if let request {
+            guard response.data.post.id == request.postID,
+                  response.data.thread.id == 0 || response.data.thread.id == request.threadID,
+                  response.data.post.tid == 0 || response.data.post.tid == request.threadID else {
+                throw TiebaReadOnlyClientError.invalidResponse
+            }
+        }
         return TiebaCommentPage(
             page: response.data.page.domainModel,
             comments: response.data.subpostList.map { $0.domainComment(parentPostID: response.data.post.id) }

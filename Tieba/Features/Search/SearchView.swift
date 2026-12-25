@@ -16,23 +16,50 @@ enum SearchMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Immutable parameters of one explicit search. Pagination, refresh/retry and
+/// navigation all refer to this value, never the mutable text fields.
+struct SearchSubmission: Equatable, Sendable {
+    let mode: SearchMode
+    let forumName: String
+    let query: String
+
+    func postRequest(page: Int) -> TiebaSearchRequest {
+        .init(forumName: forumName, query: query, page: page, pageSize: 30, kind: .all, onlyThread: false)
+    }
+
+    var title: String {
+        mode == .forum ? "已提交：\(query)" : "已提交：\(forumName)吧 · \(query)"
+    }
+}
+
 @MainActor
 @Observable
 final class SearchModel {
-    var mode: SearchMode
+    var mode: SearchMode {
+        didSet { if oldValue != mode { reset() } }
+    }
     var forumName: String
-    var query = ""
+    var query = "" {
+        didSet {
+            if !Self.normalized(oldValue).isEmpty && Self.normalized(query).isEmpty { reset() }
+        }
+    }
 
+    private(set) var submitted: SearchSubmission?
     private(set) var forum: TiebaForumInfo?
     private(set) var results: [TiebaSearchResult] = []
     private(set) var state: FeedLoadState = .idle
     private(set) var isLoadingMore = false
+    private(set) var isRefreshing = false
     private(set) var appendError: String?
+    private(set) var refreshError: String?
+    private(set) var paginationNotice: String?
     private(set) var currentPage = 0
     private(set) var hasMore = false
 
     private let service: any TiebaReadOnlyServing
-    private var requestToken = UUID()
+    @ObservationIgnored private var requestToken = UUID()
+    @ObservationIgnored private var activeTask: Task<Void, Never>?
 
     init(service: any TiebaReadOnlyServing, initialForumName: String? = nil) {
         self.service = service
@@ -41,94 +68,151 @@ final class SearchModel {
         self.mode = normalizedForumName.isEmpty ? .forum : .posts
     }
 
-    var canSubmit: Bool {
-        guard !Self.normalized(query).isEmpty else { return false }
-        if mode == .posts {
-            return !Self.normalized(forumName).isEmpty
-        }
-        return true
+    private var draft: SearchSubmission? {
+        let term = Self.normalized(query)
+        guard !term.isEmpty else { return nil }
+        let scope = mode == .posts ? Self.normalized(forumName) : ""
+        guard mode != .posts || !scope.isEmpty else { return nil }
+        return .init(mode: mode, forumName: scope, query: term)
     }
+
+    var canSubmit: Bool { draft != nil }
+    var draftDiffersFromSubmitted: Bool { submitted != nil && submitted != draft }
+    var canSubmitNow: Bool { canSubmit && (state != .loading || draftDiffersFromSubmitted) }
 
     func submit() async {
-        let normalizedQuery = Self.normalized(query)
-        query = normalizedQuery
-
-        guard !normalizedQuery.isEmpty else {
-            requestToken = UUID()
-            resetResults(state: .failed("请输入搜索内容。"))
+        guard let selection = draft else {
+            invalidate()
+            submitted = nil
+            resetResults(state: .failed(Self.normalized(query).isEmpty ? "请输入搜索内容。" : "请输入贴吧名称。"))
             return
         }
-
-        let token = UUID()
-        requestToken = token
-        forum = nil
-        results = []
-        currentPage = 0
-        hasMore = false
-        appendError = nil
-        state = .loading
-
-        switch mode {
-        case .forum:
-            await searchForum(normalizedQuery, token: token)
-        case .posts:
-            let normalizedForumName = Self.normalized(forumName)
-            forumName = normalizedForumName
-            guard !normalizedForumName.isEmpty else {
-                guard requestToken == token else { return }
-                state = .failed("请输入贴吧名称。")
-                return
-            }
-            await searchPosts(
-                forumName: normalizedForumName,
-                query: normalizedQuery,
-                page: 1,
-                token: token
-            )
-        }
+        query = selection.query
+        if selection.mode == .posts { forumName = selection.forumName }
+        await start(selection, preserve: selection == submitted && (state == .loaded || state == .empty))
     }
 
+    /// Retry and refresh explicitly target the last submitted scope. Editing
+    /// draft fields cannot accidentally update a different search.
     func retry() async {
-        await submit()
+        guard let submitted else { await submit(); return }
+        await start(submitted, preserve: state == .loaded || state == .empty)
+    }
+
+    func refresh() async {
+        guard let submitted, !isRefreshing, state != .loading else { return }
+        await start(submitted, preserve: state == .loaded || state == .empty)
     }
 
     func reset() {
-        requestToken = UUID()
+        invalidate()
+        submitted = nil
         resetResults(state: .idle)
     }
 
-    func loadMore() async {
-        guard mode == .posts,
-              state == .loaded,
-              hasMore,
-              !isLoadingMore,
-              !Self.normalized(forumName).isEmpty,
-              !Self.normalized(query).isEmpty else { return }
+    private func invalidate() {
+        activeTask?.cancel()
+        activeTask = nil
+        requestToken = UUID()
+    }
 
+    private func start(_ selection: SearchSubmission, preserve: Bool) async {
+        invalidate()
         let token = requestToken
-        let nextPage = max(currentPage, 1) + 1
+        submitted = selection
+        if preserve {
+            isLoadingMore = false
+            isRefreshing = true
+            appendError = nil
+            refreshError = nil
+        } else {
+            resetResults(state: .loading)
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.loadInitial(selection, token: token, preserve: preserve)
+        }
+        activeTask = task
+        await task.value
+        if requestToken == token { activeTask = nil }
+    }
+
+    private func loadInitial(_ selection: SearchSubmission, token: UUID, preserve: Bool) async {
+        defer {
+            if requestToken == token { isRefreshing = false }
+        }
+        do {
+            switch selection.mode {
+            case .forum:
+                let response = try await service.fetchForumInfo(.init(forumName: selection.query))
+                guard owns(token) else { return }
+                forum = response
+                state = .loaded
+            case .posts:
+                let response = try await service.search(selection.postRequest(page: 1))
+                guard owns(token) else { return }
+                guard response.page.currentPage == 1 || response.page.currentPage == 0 else {
+                    recordInitialFailure("服务器返回了不匹配的搜索页，请重试。", preserve: preserve)
+                    return
+                }
+                results = Self.uniqueResults(response.results)
+                currentPage = 1
+                hasMore = response.page.hasMore
+                paginationNotice = nil
+                state = results.isEmpty ? .empty : .loaded
+            }
+        } catch {
+            guard owns(token) else { return }
+            let fallback = selection.mode == .forum ? "没有找到这个贴吧。" : "帖子搜索失败，请稍后重试。"
+            recordInitialFailure(Self.message(for: error, fallback: fallback), preserve: preserve)
+        }
+    }
+
+    private func recordInitialFailure(_ message: String, preserve: Bool) {
+        if preserve { refreshError = message }
+        else { state = .failed(message) }
+    }
+
+    func loadMore() async {
+        guard let selection = submitted, selection.mode == .posts,
+              state == .loaded || state == .empty, hasMore,
+              !isLoadingMore, !isRefreshing else { return }
+
+        // Each operation owns its cleanup as well as its result. Even if the
+        // initial caller resumes late, it cannot clear the new append handle.
+        invalidate()
+        let token = requestToken
+        let nextPage = currentPage + 1
         isLoadingMore = true
         appendError = nil
-        defer { isLoadingMore = false }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.loadNext(selection, page: nextPage, token: token)
+        }
+        activeTask = task
+        await task.value
+        if requestToken == token { activeTask = nil }
+    }
 
+    private func loadNext(_ selection: SearchSubmission, page: Int, token: UUID) async {
+        defer { if requestToken == token { isLoadingMore = false } }
         do {
-            let page = try await service.search(.init(
-                forumName: Self.normalized(forumName),
-                query: Self.normalized(query),
-                page: nextPage,
-                pageSize: 30,
-                kind: .all,
-                onlyThread: false
-            ))
-            guard requestToken == token else { return }
-
-            let existingIDs = Set(results.map(\.id))
-            results.append(contentsOf: page.results.filter { !existingIDs.contains($0.id) })
-            currentPage = max(page.page.currentPage, nextPage)
-            hasMore = page.page.hasMore
+            let response = try await service.search(selection.postRequest(page: page))
+            guard owns(token) else { return }
+            guard response.page.currentPage == page || response.page.currentPage == 0 else {
+                appendError = "服务器返回了不匹配的搜索页，请重试。"
+                return
+            }
+            var existingIDs = Set(results.map(\.id))
+            let added = response.results.filter { existingIDs.insert($0.id).inserted }
+            results += added
+            currentPage = page
+            hasMore = response.page.hasMore && !added.isEmpty
+            paginationNotice = response.page.hasMore && added.isEmpty ? "本页没有新增结果，已暂停分页。可刷新后重试。" : nil
+            state = results.isEmpty ? .empty : .loaded
         } catch {
-            guard requestToken == token else { return }
-            appendError = Self.message(for: error)
+            guard owns(token) else { return }
+            appendError = Self.message(for: error, fallback: "加载更多失败，请稍后重试。")
         }
     }
 
@@ -137,7 +221,7 @@ final class SearchModel {
         let summary = result.title.isEmpty ? "" : result.text
         return ThreadSummary(
             id: result.threadID,
-            forumName: result.forumName.isEmpty ? forumName : result.forumName,
+            forumName: result.forumName.isEmpty ? (submitted?.forumName ?? "") : result.forumName,
             title: title.isEmpty ? "未命名主题" : title,
             summary: summary,
             authorName: result.authorName.isEmpty ? "匿名用户" : result.authorName,
@@ -148,42 +232,8 @@ final class SearchModel {
         )
     }
 
-    private func searchForum(_ forumName: String, token: UUID) async {
-        do {
-            let result = try await service.fetchForumInfo(.init(forumName: forumName))
-            guard requestToken == token else { return }
-            forum = result
-            state = .loaded
-        } catch {
-            guard requestToken == token else { return }
-            state = .failed(Self.message(for: error, fallback: "没有找到这个贴吧。"))
-        }
-    }
-
-    private func searchPosts(
-        forumName: String,
-        query: String,
-        page: Int,
-        token: UUID
-    ) async {
-        do {
-            let response = try await service.search(.init(
-                forumName: forumName,
-                query: query,
-                page: page,
-                pageSize: 30,
-                kind: .all,
-                onlyThread: false
-            ))
-            guard requestToken == token else { return }
-            results = response.results
-            currentPage = response.page.currentPage == 0 ? page : response.page.currentPage
-            hasMore = response.page.hasMore
-            state = results.isEmpty ? .empty : .loaded
-        } catch {
-            guard requestToken == token else { return }
-            state = .failed(Self.message(for: error, fallback: "帖子搜索失败，请稍后重试。"))
-        }
+    private func owns(_ token: UUID) -> Bool {
+        requestToken == token && !Task.isCancelled
     }
 
     private func resetResults(state: FeedLoadState) {
@@ -191,9 +241,17 @@ final class SearchModel {
         results = []
         self.state = state
         isLoadingMore = false
+        isRefreshing = false
         appendError = nil
+        refreshError = nil
+        paginationNotice = nil
         currentPage = 0
         hasMore = false
+    }
+
+    private static func uniqueResults(_ results: [TiebaSearchResult]) -> [TiebaSearchResult] {
+        var seen = Set<Int64>()
+        return results.filter { seen.insert($0.id).inserted }
     }
 
     private static func normalized(_ value: String) -> String {
@@ -201,14 +259,8 @@ final class SearchModel {
     }
 
     private static func message(for error: Error, fallback: String) -> String {
-        if let error = error as? TiebaReadOnlyClientError, error == .emptyContent {
-            return fallback
-        }
+        if let error = error as? TiebaReadOnlyClientError, error == .emptyContent { return fallback }
         return (error as? LocalizedError)?.errorDescription ?? fallback
-    }
-
-    private static func message(for error: Error) -> String {
-        (error as? LocalizedError)?.errorDescription ?? "搜索失败，请稍后重试。"
     }
 }
 
@@ -217,6 +269,7 @@ struct SearchView: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
     @State private var model: SearchModel
     @FocusState private var focusedField: SearchField?
+    @State private var focusedInitially = false
     private let library: LocalProfileLibraryModel
     private let detailService: any TiebaReadOnlyServing
     private let loginModel: AccountLoginModel?
@@ -286,7 +339,7 @@ struct SearchView: View {
                 .focused($focusedField, equals: .query)
                 .accessibilityIdentifier("search-query")
                 .onSubmit {
-                    Task { await model.submit() }
+                    if model.canSubmitNow { focusedField = nil; Task { await model.submit() } }
                 }
 
                 if !model.query.isEmpty {
@@ -299,10 +352,11 @@ struct SearchView: View {
                 }
 
                 Button("搜索", systemImage: "arrow.right") {
+                    focusedField = nil
                     Task { await model.submit() }
                 }
                 .labelStyle(.iconOnly)
-                .disabled(!model.canSubmit || model.state == .loading)
+                .disabled(!model.canSubmitNow)
                 .accessibilityIdentifier("search-submit")
             }
             .padding(.horizontal, 12)
@@ -311,6 +365,17 @@ struct SearchView: View {
             .padding(.horizontal)
             .padding(.bottom, 8)
 
+            if model.draftDiffersFromSubmitted, let submitted = model.submitted {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(submitted.title).font(.caption.weight(.medium))
+                    Text("输入已更改，提交后搜索新内容。").font(.caption)
+                }
+                .foregroundStyle(theme.palette.secondaryText)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal).padding(.bottom, 8)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("search-submitted-context")
+            }
             content
         }
         .background(theme.palette.pageBackground.ignoresSafeArea())
@@ -319,12 +384,11 @@ struct SearchView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("search-view")
         .task {
+            guard !focusedInitially else { return }
+            focusedInitially = true
             focusedField = .query
         }
-        .onChange(of: model.mode) { _, _ in
-            model.reset()
-            focusedField = .query
-        }
+        .onChange(of: model.mode) { _, _ in focusedField = .query }
     }
 
     private enum SearchField {
@@ -346,7 +410,7 @@ struct SearchView: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .loading:
-            ProgressView("正在搜索")
+            ProgressView().accessibilityLabel("正在搜索")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message):
             ContentUnavailableView {
@@ -358,16 +422,23 @@ struct SearchView: View {
                     Task { await model.retry() }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!model.canSubmit)
+                .disabled(model.submitted == nil && !model.canSubmit)
             }
         case .empty:
-            ContentUnavailableView(
-                "没有找到相关内容",
-                systemImage: "text.page.badge.magnifyingglass",
-                description: Text("换个关键词或确认贴吧名称后再试。")
-            )
+            VStack {
+                ContentUnavailableView(
+                    model.hasMore ? "当前页没有相关内容" : "没有找到相关内容",
+                    systemImage: "text.page.badge.magnifyingglass",
+                    description: Text(model.hasMore ? "可以继续加载，或重新搜索。" : "换个关键词或确认贴吧名称后再试。")
+                )
+                searchStatus
+                paginationControls
+                if model.submitted != nil && !model.isLoadingMore && !model.isRefreshing {
+                    Button("刷新结果") { Task { await model.refresh() } }
+                }
+            }
         case .loaded:
-            if model.mode == .forum {
+            if model.submitted?.mode == .forum {
                 forumResult
             } else {
                 postResults
@@ -379,6 +450,7 @@ struct SearchView: View {
     private var forumResult: some View {
         if let forum = model.forum {
             List {
+                searchStatus
                 Section("贴吧结果") {
                     NavigationLink {
                         ForumThreadsView(
@@ -398,11 +470,13 @@ struct SearchView: View {
             }
             .listStyle(.plain)
             .readingListAppearance(theme)
+            .refreshable { await model.refresh() }
         }
     }
 
     private var postResults: some View {
         List {
+            searchStatus
             Section {
                 ForEach(model.results) { result in
                     if result.threadID > 0 {
@@ -430,28 +504,37 @@ struct SearchView: View {
                 Text("共 \(model.results.count) 条已加载结果")
             }
 
-            if model.hasMore {
-                Section {
-                    Button(model.isLoadingMore ? "正在加载…" : "加载更多") {
-                        Task { await model.loadMore() }
-                    }
-                    .disabled(model.isLoadingMore)
-                    .accessibilityIdentifier("search-load-more")
-                }
-            }
+            paginationControls
 
-            if let appendError = model.appendError {
-                Section {
-                    Button("加载更多失败：\(appendError)，重试") {
-                        Task { await model.loadMore() }
-                    }
-                    .accessibilityIdentifier("search-load-more-retry")
-                }
-            }
         }
         .listStyle(.plain)
         .readingListAppearance(theme)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("search-results")
+        .refreshable { await model.refresh() }
+    }
+
+    @ViewBuilder private var searchStatus: some View {
+        if let error = model.refreshError {
+            Button("刷新失败：\(error)，重试") { Task { await model.retry() } }
+                .accessibilityIdentifier("search-refresh-retry")
+        }
+    }
+
+    @ViewBuilder private var paginationControls: some View {
+        if model.isLoadingMore {
+            ProgressView().accessibilityLabel("正在加载更多")
+        } else if let appendError = model.appendError {
+            Button("加载更多失败：\(appendError)，重试") { Task { await model.loadMore() } }
+                .accessibilityIdentifier("search-load-more-retry")
+                .disabled(model.isRefreshing)
+        } else if model.hasMore {
+            Button("加载更多") { Task { await model.loadMore() } }
+                .accessibilityIdentifier("search-load-more")
+                .disabled(model.isRefreshing)
+        } else if let notice = model.paginationNotice {
+            Text(notice).font(.footnote).foregroundStyle(theme.palette.secondaryText)
+        }
     }
 
     private func recommendedForum(from forum: TiebaForumInfo) -> TiebaRecommendedForum {

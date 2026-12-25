@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 struct AppRootView: View {
     @State private var selection = AppTab.home
+    @State private var homeReselectRevision = 0
     @State private var readingThemeStore = ReadingThemeStore()
     @State private var library: LocalProfileLibraryModel
     @State private var accountLogin: AccountLoginModel
@@ -53,7 +54,10 @@ struct AppRootView: View {
     }
 
     var body: some View {
-        TabView(selection: $selection) {
+        TabView(selection: Binding(get: { selection }, set: { next in
+            if next == .home, selection == .home { homeReselectRevision &+= 1 }
+            else { selection = next }
+        })) {
             Tab("首页", systemImage: "house", value: .home) {
                 HotFeedView(
                     model: hotFeedModel,
@@ -62,7 +66,9 @@ struct AppRootView: View {
                     detailService: detailService,
                     loginModel: accountLogin,
                     favoritesModel: accountLogin.state == .authenticated ? authenticatedFavorites : nil,
-                    accountGeneration: accountLogin.state == .authenticated ? accountLogin.sessionGeneration : nil
+                    accountGeneration: accountLogin.state == .authenticated ? accountLogin.sessionGeneration : nil,
+                    isHomeSelected: selection == .home,
+                    reselectRevision: homeReselectRevision
                 )
                     .accessibilityIdentifier("tab-home")
             }

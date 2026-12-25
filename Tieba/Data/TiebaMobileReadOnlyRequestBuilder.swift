@@ -34,9 +34,12 @@ struct TiebaMobileReadOnlyRequestBuilder: TiebaReadOnlyRequestBuilding {
                 ProtoWire.string(1, request.forumName),
                 ProtoWire.varint(2, request.pageSize),
                 ProtoWire.varint(3, request.pageSize + 5),
+                request.category == .featured
+                    ? ProtoWire.concat(ProtoWire.varint(4, 1), ProtoWire.varint(5, 0))
+                    : Data(),
                 ProtoWire.varint(15, request.page == 1 ? 0 : request.page),
                 ProtoWire.message(39, common),
-                ProtoWire.varint(47, 0)
+                ProtoWire.signedInt32(47, request.category.sortValue)
             ))
             return try makeProtobufRequest(path: "/c/f/frs/page", command: 301_001, payload: payload)
 
@@ -302,6 +305,11 @@ enum ProtoWire {
 
     static func varint(_ field: Int, _ value: Int) -> Data {
         varint(field, Int64(value))
+    }
+
+    /// Protobuf int32 (not zigzag sint32): negative values use a sign-extended varint.
+    static func signedInt32(_ field: Int, _ value: Int32) -> Data {
+        concat(rawVarint(UInt64(field << 3)), rawVarint(UInt64(bitPattern: Int64(value))))
     }
 
     static func string(_ field: Int, _ value: String) -> Data {

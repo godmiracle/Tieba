@@ -289,6 +289,16 @@ enum UITestingFixture {
 
     private struct FixtureDetailService: TiebaReadOnlyServing {
         private let multiPage: Bool
+        private let commentsState = FixtureCommentsState()
+
+        private actor FixtureCommentsState {
+            private var failed = false
+            func failFirstSecondPage() -> Bool {
+                guard !failed else { return false }
+                failed = true
+                return true
+            }
+        }
         private let forum = TiebaForumInfo(
             id: 1, name: "本机测试吧", category: "", subcategory: "", avatarURL: nil,
             slogan: "", memberCount: 0, postCount: 0, threadCount: 0, hasManagers: false
@@ -351,7 +361,7 @@ enum UITestingFixture {
                     ProcessInfo.processInfo.arguments.contains("-ui-testing-reading-foundations") ?
                         [.image(URL(fileURLWithPath: "/nonexistent-tieba-fixture-1.png")),
                          .image(URL(fileURLWithPath: "/nonexistent-tieba-fixture-2.png"))] : []),
-                commentCount: 0
+                commentCount: ProcessInfo.processInfo.arguments.contains("-ui-testing-nested-comments") && floor == 1 ? 3 : 0
             )
         }
 
@@ -362,6 +372,23 @@ enum UITestingFixture {
 
         func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage {
             guard matchesFixtureForumName(request.forumName) else { throw TiebaReadOnlyClientError.emptyContent }
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-forum-sorting") {
+                let base: Int64 = switch request.category {
+                case .latestReply: 20_261_100
+                case .latestPublished: 20_261_200
+                case .featured: 20_261_300
+                }
+                let responsePage = TiebaPageInfo(pageSize: 30, currentPage: request.page, totalCount: 13,
+                    totalPage: 2, hasMore: request.page == 1, hasPrevious: request.page > 1)
+                let ids = request.page == 1 ? (1...12).map { base + Int64($0) } : [base + 13]
+                let rows = ids.map { id in
+                    TiebaReadOnlyThread(id: id, forumID: 1, forumName: forum.name,
+                        title: "\(request.category.title) 测试帖 \(id - base)", summary: "",
+                        authorName: "本机用户", replyCount: 0, viewCount: 0, createdAt: nil, updatedAt: nil,
+                        isPinned: false, isGood: request.category == .featured)
+                }
+                return TiebaThreadPage(forum: forum, page: responsePage, threads: rows)
+            }
             if ProcessInfo.processInfo.arguments.contains("-ui-testing-reading-foundations") {
                 let responsePage = TiebaPageInfo(pageSize: 30, currentPage: request.page, totalCount: 2,
                                                 totalPage: 2, hasMore: request.page == 1, hasPrevious: request.page > 1)
@@ -374,7 +401,22 @@ enum UITestingFixture {
             return TiebaThreadPage(forum: forum, page: page, threads: [thread])
         }
 
-        func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage { throw TiebaReadOnlyClientError.emptyContent }
+        func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage {
+            guard ProcessInfo.processInfo.arguments.contains("-ui-testing-nested-comments"),
+                  request.postID == request.threadID * 10 + 1 else {
+                throw TiebaReadOnlyClientError.invalidResponse
+            }
+            if request.page == 2, await commentsState.failFirstSecondPage() {
+                throw TiebaReadOnlyClientError.httpStatus(503)
+            }
+            let ids: [Int64] = request.page == 1 ? [301, 302] : [302, 303]
+            return .init(page: .init(pageSize: 2, currentPage: request.page, totalCount: 3,
+                                     totalPage: 2, hasMore: request.page == 1, hasPrevious: request.page > 1),
+                         comments: ids.map { id in
+                .init(id: id, postID: request.postID, floor: Int(id - 300), authorID: id,
+                      authorName: "测试评论者", createdAt: nil, fragments: [.text("楼中楼测试回复 \(id)")])
+            })
+        }
 
         func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage {
             guard matchesFixtureForumName(request.forumName) else { throw TiebaReadOnlyClientError.emptyContent }
