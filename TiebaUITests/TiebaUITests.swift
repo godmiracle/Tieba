@@ -69,6 +69,54 @@ final class TiebaUITests: XCTestCase {
     }
 
     @MainActor
+    func testGalleryPullDismissPreservesPageZoomAndReadingPosition() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-gallery-pull"])
+        app.tabBars.buttons["我的"].tap()
+        app.descendants(matching: .any)["profile-browsing-entry"].firstMatch.tap()
+        let history = app.descendants(matching: .any)["profile-browsing-row-20260700"].firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 5)); history.tap()
+        let thumb = app.buttons["thread-image-202607001-0"]
+        XCTAssertTrue(thumb.waitForExistence(timeout: 8))
+        for _ in 0..<3 where !thumb.isHittable { app.swipeUp() }
+        XCTAssertTrue(thumb.isHittable)
+        let originalY = thumb.frame.midY
+        thumb.tap()
+        let close = app.buttons["thread-gallery-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        let first = app.descendants(matching: .any)["thread-gallery-image-0"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        func drag(_ dy: CGFloat) {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48))
+            let end = start.withOffset(CGVector(dx: 0, dy: dy))
+            start.press(forDuration: 0.1, thenDragTo: end)
+        }
+        drag(50)
+        XCTAssertTrue(close.exists, "Short pull rebounds")
+        drag(-200)
+        XCTAssertTrue(close.exists, "Upward drag stays")
+        app.swipeLeft()
+        let indicator = app.staticTexts["thread-gallery-index"]
+        let page = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "2 / 2"), object: indicator)
+        wait(for: [page], timeout: 5)
+        let second = app.descendants(matching: .any)["thread-gallery-image-1"].firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        second.doubleTap()
+        let zoom = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "200%"), object: second)
+        wait(for: [zoom], timeout: 5)
+        drag(240)
+        XCTAssertTrue(close.exists, "Zoomed drag must pan rather than dismiss")
+        XCTAssertEqual(indicator.label, "2 / 2")
+        second.doubleTap()
+        let reset = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "100%"), object: second)
+        wait(for: [reset], timeout: 5)
+        drag(260)
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: close)
+        wait(for: [gone], timeout: 5)
+        XCTAssertTrue(thumb.waitForExistence(timeout: 5))
+        XCTAssertLessThan(abs(thumb.frame.midY - originalY), 10)
+    }
+
+    @MainActor
     func testReadingFoundationsForumPaginationAndHistory() throws {
         let app = launchFixtureApp(extraArguments: ["-ui-testing-reading-foundations"])
         app.descendants(matching: .any)["home-search-entry"].firstMatch.tap()

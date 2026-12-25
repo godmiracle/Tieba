@@ -345,7 +345,10 @@ enum UITestingFixture {
             TiebaPost(
                 id: threadID * 10 + Int64(floor), threadID: threadID, floor: floor, authorID: Int64(floor),
                 authorName: "本机用户", createdAt: nil, fragments: [.text(text)] +
-                    (ProcessInfo.processInfo.arguments.contains("-ui-testing-reading-foundations") ?
+                    (ProcessInfo.processInfo.arguments.contains("-ui-testing-gallery-pull") ?
+                        [.image(URL(string: "https://fixture.invalid/tieba-gallery-1.png")),
+                         .image(URL(string: "https://fixture.invalid/tieba-gallery-2.png"))] :
+                    ProcessInfo.processInfo.arguments.contains("-ui-testing-reading-foundations") ?
                         [.image(URL(fileURLWithPath: "/nonexistent-tieba-fixture-1.png")),
                          .image(URL(fileURLWithPath: "/nonexistent-tieba-fixture-2.png"))] : []),
                 commentCount: 0

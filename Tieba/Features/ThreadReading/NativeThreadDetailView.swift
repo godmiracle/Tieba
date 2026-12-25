@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @MainActor
 struct NativeThreadDetailView: View {
@@ -308,6 +309,34 @@ private struct ThreadImageSelection: Identifiable {
     var id: Int { index }
 }
 
+/// Classify once, after SwiftUI's minimum drag distance, and keep that axis
+/// for the entire touch. Never reinterpret a paging or zoomed pan as dismiss.
+enum ThreadGalleryDragPolicy {
+    enum Axis: Equatable { case down, horizontal, other, pan }
+    static func axis(translation: CGSize, scale: CGFloat) -> Axis {
+        if scale > 1.01 { return .pan }
+        if translation.height > 0 && translation.height > abs(translation.width) * 1.3 { return .down }
+        if abs(translation.width) > abs(translation.height) * 1.3 { return .horizontal }
+        return .other
+    }
+    static func threshold(height: CGFloat) -> CGFloat { max(100, min(180, height * 0.22)) }
+    static func shouldDismiss(axis: Axis, translation: CGSize, scale: CGFloat, height: CGFloat) -> Bool {
+        axis == .down && scale <= 1.01 && translation.height > abs(translation.width) * 1.3
+            && translation.height >= threshold(height: height)
+    }
+    static func pageDirection(axis: Axis, translation: CGSize, scale: CGFloat, width: CGFloat) -> Int? {
+        guard axis == .horizontal, scale <= 1.01,
+              abs(translation.width) > abs(translation.height) * 1.3,
+              abs(translation.width) >= max(44, width * 0.16) else { return nil }
+        return translation.width < 0 ? 1 : -1
+    }
+    static func clampPan(_ offset: CGSize, viewport: CGSize, scale: CGFloat) -> CGSize {
+        let x = max(0, viewport.width * (scale - 1) / 2)
+        let y = max(0, viewport.height * (scale - 1) / 2)
+        return CGSize(width: min(x, max(-x, offset.width)), height: min(y, max(-y, offset.height)))
+    }
+}
+
 private struct ThreadImageGallery: View {
     let urls: [URL]
     @State var index: Int
@@ -318,7 +347,16 @@ private struct ThreadImageGallery: View {
             Color.black.ignoresSafeArea()
             TabView(selection: $index) {
                 ForEach(Array(urls.enumerated()), id: \.offset) { offset, url in
-                    ThreadZoomImage(url: url).tag(offset)
+                    ThreadZoomImage(url: url, index: offset, isActive: index == offset, onDismiss: {
+                        guard index == offset else { return }
+                        dismiss()
+                    }, onPage: { delta in
+                        let target = offset + delta
+                        // The TabView may already have completed its own swipe.
+                        guard index == offset, urls.indices.contains(target) else { return }
+                        withAnimation(.easeInOut(duration: 0.22)) { index = target }
+                    }).tag(offset)
+                    .accessibilityHidden(index != offset)
                 }
             }.tabViewStyle(.page(indexDisplayMode: .never))
             HStack {
@@ -328,33 +366,116 @@ private struct ThreadImageGallery: View {
                 Text("\(index + 1) / \(urls.count)").accessibilityIdentifier("thread-gallery-index")
             }.foregroundStyle(.white).padding()
         }
+        .accessibilityAction(.escape) { dismiss() }
     }
 }
 
 private struct ThreadZoomImage: View {
     let url: URL
+    let index: Int
+    let isActive: Bool
+    let onDismiss: () -> Void
+    let onPage: (Int) -> Void
     @State private var scale: CGFloat = 1
     @GestureState private var magnification: CGFloat = 1
     @State private var request = UUID()
+    @State private var axis: ThreadGalleryDragPolicy.Axis?
+    @State private var pull: CGFloat = 0
+    @State private var pan = CGSize.zero
+    @GestureState private var touching = false
+    private var visibleScale: CGFloat { min(4, max(1, scale * magnification)) }
 
     var body: some View {
-        ThreadBoundedImage(url: url) { phase in
-            switch phase {
-            case .empty: ProgressView().tint(.white)
-            case .success(let image):
-                image.resizable().scaledToFit()
-                    .scaleEffect(min(4, max(1, scale * magnification)))
-                    .gesture(MagnifyGesture().updating($magnification) { value, state, _ in
-                        state = value.magnification
-                    }.onEnded { value in scale = min(4, max(1, scale * value.magnification)) })
-                    .onTapGesture(count: 2) { scale = scale == 1 ? 2 : 1 }
-            case .failure:
-                VStack(spacing: 12) {
-                    Text("图片加载失败")
-                    Button("重试") { request = UUID() }
-                }.foregroundStyle(.white)
+        GeometryReader { geometry in
+            ThreadBoundedImage(url: url) { phase in
+                switch phase {
+                case .empty: ProgressView().tint(.white)
+                case .success(let image):
+                    image.resizable().scaledToFit()
+                        .scaleEffect(visibleScale)
+                        .offset(x: pan.width, y: pan.height + pull)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .clipped()
+                        .gesture(MagnifyGesture().updating($magnification) { value, state, _ in
+                            state = value.magnification
+                        }.onEnded { value in
+                            scale = min(4, max(1, scale * value.magnification))
+                            pan = ThreadGalleryDragPolicy.clampPan(pan, viewport: geometry.size, scale: scale)
+                            resetPull()
+                        })
+                        .simultaneousGesture(drag(viewport: geometry.size), including: scale <= 1.01 ? .all : .none)
+                        .highPriorityGesture(drag(viewport: geometry.size), including: scale > 1.01 ? .all : .none)
+                        .onTapGesture(count: 2) {
+                            scale = scale <= 1.01 ? 2 : 1
+                            pan = .zero
+                            resetPull()
+                        }
+                        .accessibilityIdentifier("thread-gallery-image-\(index)")
+                        .accessibilityLabel("查看图片 \(index + 1)")
+                        .accessibilityValue("\(Int((visibleScale * 100).rounded()))%")
+                case .failure:
+                    VStack(spacing: 12) {
+                        Text("图片加载失败")
+                        Button("重试") { request = UUID() }
+                    }.foregroundStyle(.white)
+                }
             }
-        }.id(request).frame(maxWidth: .infinity, maxHeight: .infinity)
+            .id(request).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onChange(of: touching) { _, active in
+            if !active, axis != nil {
+                // The gesture state may reset ahead of onEnded in the same
+                // update; allow its completion first, then recover cancellation.
+                Task { @MainActor in
+                    await Task.yield()
+                    if !touching && axis != nil { resetPull() }
+                }
+            }
+        }
+        .onChange(of: isActive) { _, active in
+            if !active { scale = 1; pan = .zero; resetPull() }
+        }
+    }
+
+    @State private var panStart = CGSize.zero
+    private func drag(viewport: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .updating($touching) { _, state, _ in state = true }
+            .onChanged { value in
+                guard isActive, magnification == 1 else { resetPull(); return }
+                if axis == nil {
+                    axis = ThreadGalleryDragPolicy.axis(translation: value.translation, scale: scale)
+                    panStart = pan
+                }
+                if axis == .down, scale <= 1.01 {
+                    pull = max(0, value.translation.height)
+                } else if axis == .pan {
+                    pan = ThreadGalleryDragPolicy.clampPan(
+                        CGSize(width: panStart.width + value.translation.width,
+                               height: panStart.height + value.translation.height),
+                        viewport: viewport, scale: scale)
+                }
+            }
+            .onEnded { value in
+                let completed = axis ?? .other
+                axis = nil
+                if isActive, magnification == 1,
+                   ThreadGalleryDragPolicy.shouldDismiss(axis: completed, translation: value.translation,
+                                                          scale: scale, height: viewport.height) {
+                    onDismiss()
+                } else if isActive, magnification == 1,
+                          let direction = ThreadGalleryDragPolicy.pageDirection(axis: completed,
+                              translation: value.translation, scale: scale, width: viewport.width) {
+                    resetPull()
+                    onPage(direction)
+                } else { resetPull() }
+            }
+    }
+
+    private func resetPull() {
+        axis = nil
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) { pull = 0 }
     }
 }
 
@@ -370,6 +491,15 @@ private struct ThreadBoundedImage<Content: View>: View {
     @State private var timedOut = false
 
     var body: some View {
+        #if DEBUG
+        if let fixture = Self.fixture(url) { content(.success(Image(uiImage: fixture))) }
+        else { networkContent }
+        #else
+        networkContent
+        #endif
+    }
+
+    @ViewBuilder private var networkContent: some View {
         if timedOut || url.scheme?.lowercased() != "https" ||
             url.host?.isEmpty != false || url.user != nil || url.password != nil {
             content(.failure)
@@ -391,4 +521,19 @@ private struct ThreadBoundedImage<Content: View>: View {
             }
         }
     }
+    #if DEBUG
+    private static func fixture(_ url: URL) -> UIImage? {
+        guard ProcessInfo.processInfo.arguments.contains("-ui-testing-gallery-pull"),
+              ProcessInfo.processInfo.arguments.contains("-ui-testing-fixtures"),
+              url.host == "fixture.invalid", ["/tieba-gallery-1.png", "/tieba-gallery-2.png"].contains(url.path) else { return nil }
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 500))
+        return renderer.image { context in
+            (url.path.hasSuffix("1.png") ? UIColor.systemBlue : UIColor.systemOrange).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 400, height: 500))
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 80, y: 120, width: 240, height: 260))
+        }
+    }
+    #endif
+
 }
