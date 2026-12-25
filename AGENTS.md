@@ -3,7 +3,7 @@
 ## 通用 iOS 阅读类 App 规范
 
 - 修改代码或进行 Code Review 前，必须先阅读本仓库的 [iOS 原生阅读类 App 设计与开发规范](docs/ios-ux-standard.md)，按任务相关条目进行验收；不适用、未验证及项目例外明确记录。
-- 主规范：`godmiracle/iOS-Standards` 的 `ios-ux-standard.md`。本地副本是可离线阅读的版本化快照，与主规范字节一致；当前 **v1.0**，源提交 `aa2e56b86b0c122e8f8b02ea339f368622d43c27`，SHA-256 `e0cab7e8a00ed91fd6cf97053e011b26aa8d0242ebad32d8511e9c03844ab0d2`。
+- 主规范：`godmiracle/iOS-Standards` 的 `ios-ux-standard.md`。本地副本是可离线阅读的版本化快照，与主规范字节一致；当前 **v1.1**，源提交 `7d9c34bcaf29262be010f39fcedaa7cde57bebea`，SHA-256 `7ab1ec9dd8085e0234b3d5493bb2a0fee3fef3ec5f7192d2c1047ee0129ecb78`。
 - 项目特有规则（配色、最低系统、平台契约、数据边界）继续以本项目文档和用户最新确认为准。规范变更只通过独立文档 PR 同步；禁止把同步视为自动改写旧功能、引入共享依赖或未经确认合并发布的授权。
 
 - 用户目标：SwiftUI 原生阅读客户端，优先浏览体验、稳定性与日常可用性；保留 iOS 27 当前最低版本及现有导航，不擅自迁移核心架构。
