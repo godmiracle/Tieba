@@ -67,3 +67,11 @@
 ### Stage 1 整合（15 Pro 真机通过）
 - [x] 正文安全链接主动确认、明确提及保留文本及四个已证官方路径的严格 token allowlist；真机 Mock 验收通过。真实服务器 token/响应体匹配、用户/吧专属原生路由仍未证，见 [合同证据](rich-body-contract.md)。不猜测身份或下载未证资产。
 - [x] 热榜真实媒体字段与详情内联预览预算；15 Pro 整合 186/186 单测+9/9 Mock UI 通过，搜索真实媒体字段及长帖实际峰值内存/帧率仍待证，见 [热榜与预算合同](hot-search-media-and-preview-budget.md)。
+
+### Stage 2 本地日常阅读（15 Pro 真机通过）
+- [x] 自动可见楼层续读和手动标记独立、历史损坏保护、严格原生公开链接入口。194/194 单测、10/10 真机 Mock UI、加强版自动恢复 1/1 通过，见 [第一手验收](reading-stage2.md)。真实收藏账号写与不支持地址未验证。
+
+### P2 开发版本、主线 IPA（候选）
+- [ ] App target Debug/Release 0.1.0 (2)，我的→关于真实 Bundle 版本，新增缺失/非法字段测试及 Mock UI；等待统一 15 Pro 设备验收。
+- [ ] 用户确认合 main 后，由标准 xcode-27 ARM64 hosted runner 仅 main push 生成未签名 ARM64 IPA 及完整性 manifest。候选 YAML、shell、project/scheme 静态检查通过；首次云端实际构建、artifact 下载与校验待验。无自动 Release/证书/写账号；runner 不可用明确记录。
+

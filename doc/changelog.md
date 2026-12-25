@@ -72,3 +72,9 @@
 - 精确代码/测试树 `dafab5ba48e329fdb5b17a09da15ab267decec50`，iPhone 15 Pro 真机 186/186 单测（35 suites）及 9/9 Mock UI，合计 195/195，TEST EXECUTE SUCCEEDED。热榜/推荐/吧内直接图库与视频失败回列表、正文顺序媒体及富文本链接确认取消、原图操作、真实时间语义、图库横划缩放及下拉退出保位均通过。外置 T7 固定 DD，结果 `stage1-device-20261226.xcresult`；未启用模拟器、未执行真实相册写入、分享外发、打开外链或账户写入。
 - 同一生产源码正常签名 Release BUILD SUCCEEDED，严格 codesign 校验、既有描述文件覆盖 15 Pro，原位覆盖安装及正常启动成功（PID 3224）。Release executable SHA-256 `f3d6a8caf5681b7b21b0e52e6a87f339abe104635291f82b682d114814306747`。无删除用户数据、无其他设备或正式发布。
 - 仅四个明确官方表情路径 HEAD / 合成 token 和 Mock 回退已验证；真实线上表情响应体与 token 匹配、专属用户/吧路由、搜索真实媒体合同未证，保守显示。用户已确认既有真实在线视频播放，本轮未再次播放；长帖实际峰值内存、连续滚动帧率及 VoiceOver 未专门实测。
+
+2026-12-26（开发版与主线未签名 IPA 候选，未合 main）
+- App target Debug/Release 使用 0.1.0 (2)，较此前 1.0 (1) 构建号递增，bundle ID、开发签名和最低 iOS27 不变；新增我的→关于读取真实 Bundle 版本/构建号，非法字段未知，不硬编码最新版。开发版版本策略、验收后合主分支、主线打包规范已记录。
+- 主线仅 push main 触发标准 xcode-27 ARM64 runner；固定与本机已经验收一致的 Xcode27.3/27C47、iPhoneOS27.3 SDK，SwiftProtobuf锁定。Github 官方镜像明确 Intel 未提供 Xcode27，ARM容量仍可能受限。官方 checkout v7.0.1 / upload-artifact v7.0.2 固定已核对 release commit SHA；只读 permissions、queue:max、无签名秘密、无模拟器、无自动 release。
+- 共享 Tieba scheme 显式含 App/Unit/UI targets；脚本严格 main guard、校验确切SHA、版本/架构/最小系统、无签名/描述文件、zip完整性，产物附 SHA256SUMS + manifest（版本、commit、Xcode/SDK、run）；14天保留。未签名 IPA 需用户自行有效签名才能安装。
+- 已通过静态 project plist/版本、scheme XML、YAML trigger/pin/queue、shell syntax 和本地执行 guard；未编译或运行单测/UI，未操作设备、未触发 Actions、未合 main。待前两阶段验收后统一真机，再经用户批准合 main；首次实际 Actions 结果单独记录，不预称成功。

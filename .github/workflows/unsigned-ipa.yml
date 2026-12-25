@@ -1,0 +1,43 @@
+name: Main unsigned iOS IPA
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tieba-main-unsigned-ipa
+  queue: max
+
+jobs:
+  package:
+    # The standard Xcode 27 image is ARM64-only; Intel has no iOS 27 SDK.
+    if: github.ref == 'refs/heads/main'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - name: Checkout exact main commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Build and verify unsigned Release IPA
+        id: package
+        run: bash .github/scripts/build-unsigned-ipa.sh "$RUNNER_TEMP/tieba-unsigned"
+
+      - name: Upload IPA and integrity manifest (requires signing)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.package.outputs.artifact_name }}
+          path: |
+            ${{ runner.temp }}/tieba-unsigned/*.ipa
+            ${{ runner.temp }}/tieba-unsigned/manifest.json
+            ${{ runner.temp }}/tieba-unsigned/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

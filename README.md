@@ -122,6 +122,14 @@ xcrun devicectl device process launch \
   com.godmiracle.Tieba
 ```
 
+## 开发版与未签名 IPA
+
+开发版使用 `0.MINOR.PATCH (build)`，App 的「我的 → 关于 → 当前版本」读取真实安装包。只有已在获授权真机执行完整单测、重点 Mock UI、正常签名安装并通过确认的提交才进入 main；代码来源及测试证据见开发记录。
+
+`main` push 将触发 [未签名 IPA 工作流](.github/workflows/unsigned-ipa.yml)，在标准 `xcode-27` runner 用 Xcode 27.3（27C47 / iOS 27.3 SDK）和固定 SwiftProtobuf lockfile 构建 iPhoneOS ARM64 Release。普通分支、PR 不启动该工作流，不启动模拟器。通过构建和包结构检查后，在对应 GitHub Actions 运行页面 **Artifacts** 中下载带版本、提交、运行号的 ZIP（内含未签名 .ipa、manifest.json、SHA256SUMS；保留14天），可用 `shasum -a 256 -c SHA256SUMS` 校验 IPA。
+
+IPA 尚未签名，**不能直接安装**；需要自行有效签名。不会生成正式 GitHub Release 或 App Store 发布，不在 CI 使用真实开发证书、描述文件或个人账号。云端编译不替代真机测试。ARM runner 仍可能排队/失败，需检查真实运行结果。当前工作流候选待首次 main 执行验证；仅在发布流程确认后启用。
+
 ## 测试
 
 ### Xcode

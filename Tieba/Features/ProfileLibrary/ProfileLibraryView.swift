@@ -103,6 +103,10 @@ struct ProfileLibraryView: View {
                     .accessibilityIdentifier("profile-reading-theme-picker")
                 }
 
+                Section("关于") {
+                    TiebaVersionRow()
+                }
+
                 if loginModel.state == .authenticated {
                     Section("账户") {
                         Button("退出登录", role: .destructive) {
