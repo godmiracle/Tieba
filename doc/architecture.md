@@ -6,3 +6,5 @@
 - `Features` SwiftUI + MainActor Observation 模型；ForumThreadsModel 管理页码、加载代次、去重/错误；ProfileLibraryModel 管理持久化历史，筛选只属本机；ThreadReading 重用服务器 fragment 图片 URL，本地展示全屏/缩放，不下载 APK、媒体或加入外部解析服务。
 - 测试：依赖注入 Fake/Debug fixture，不触发生产网络；发布前编译+单测+UI回归+真机（有授权时）。不以装机或编译代替测试。
 - 已知遗留：搜索代次和固定查询、用户数据损坏保护及恢复、楼中楼和媒体结构、各类列表性能待渐进修复。参见 roadmap。
+
+- 推荐/吧内列表媒体：ThreadListMediaDecoder 复用现有两个匿名路由 ThreadInfo 明确媒体字段（契约见 [list-media-contract.md](list-media-contract.md)）；ThreadListMedia 区分小图、图库预览、原图及明确视频。SwiftUI ThreadListMediaCard 的正文链接与媒体按钮独立，复用原生详情图库/播放器；预览只加载小图、匿名临时流式限额、同 URL 合并、离屏取消与 ImageIO 降采样缓存，无逐卡详情请求或自动播放。其余未验证来源保持原表现，历史记录不新保存媒体链接。
