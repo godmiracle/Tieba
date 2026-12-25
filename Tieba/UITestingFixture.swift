@@ -372,6 +372,23 @@ enum UITestingFixture {
 
         func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage {
             guard matchesFixtureForumName(request.forumName) else { throw TiebaReadOnlyClientError.emptyContent }
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-forum-sorting") {
+                let base: Int64 = switch request.category {
+                case .latestReply: 20_261_100
+                case .latestPublished: 20_261_200
+                case .featured: 20_261_300
+                }
+                let responsePage = TiebaPageInfo(pageSize: 30, currentPage: request.page, totalCount: 13,
+                    totalPage: 2, hasMore: request.page == 1, hasPrevious: request.page > 1)
+                let ids = request.page == 1 ? (1...12).map { base + Int64($0) } : [base + 13]
+                let rows = ids.map { id in
+                    TiebaReadOnlyThread(id: id, forumID: 1, forumName: forum.name,
+                        title: "\(request.category.title) 测试帖 \(id - base)", summary: "",
+                        authorName: "本机用户", replyCount: 0, viewCount: 0, createdAt: nil, updatedAt: nil,
+                        isPinned: false, isGood: request.category == .featured)
+                }
+                return TiebaThreadPage(forum: forum, page: responsePage, threads: rows)
+            }
             if ProcessInfo.processInfo.arguments.contains("-ui-testing-reading-foundations") {
                 let responsePage = TiebaPageInfo(pageSize: 30, currentPage: request.page, totalCount: 2,
                                                 totalPage: 2, hasMore: request.page == 1, hasPrevious: request.page > 1)

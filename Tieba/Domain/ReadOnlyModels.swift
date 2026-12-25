@@ -14,10 +14,41 @@ struct TiebaForumInfoRequest: Equatable, Sendable {
     let forumName: String
 }
 
+/// Proven server-side FRS categories. Latest retains the existing reply-time default.
+enum TiebaForumThreadCategory: String, CaseIterable, Equatable, Hashable, Sendable {
+    case latestReply
+    case latestPublished
+    case featured
+
+    var sortValue: Int32 {
+        switch self {
+        case .latestReply: 0
+        case .latestPublished: 1
+        case .featured: -1
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .latestReply: "最新回复"
+        case .latestPublished: "最新发布"
+        case .featured: "精华"
+        }
+    }
+}
+
 struct TiebaThreadListRequest: Equatable, Sendable {
     let forumName: String
     let page: Int
     let pageSize: Int
+    let category: TiebaForumThreadCategory
+
+    init(forumName: String, page: Int, pageSize: Int, category: TiebaForumThreadCategory = .latestReply) {
+        self.forumName = forumName
+        self.page = page
+        self.pageSize = pageSize
+        self.category = category
+    }
 }
 
 struct TiebaPostPageRequest: Equatable, Sendable {
