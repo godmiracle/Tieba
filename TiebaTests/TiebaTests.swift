@@ -371,6 +371,24 @@ struct AccountGatedTabTests {
 }
 
 @MainActor
+struct HomeChannelSwipePolicyTests {
+    @Test func onlyHorizontalDominantOneStepNonWrappingNavigation() {
+        #expect(HomeChannelSwipePolicy.startsHorizontally(CGPoint(x: -90, y: 10)))
+        #expect(!HomeChannelSwipePolicy.startsHorizontally(CGPoint(x: 30, y: 70)))
+        #expect(!HomeChannelSwipePolicy.startsHorizontally(CGPoint(x: 15, y: 0)))
+        #expect(HomeChannelSwipePolicy.direction(translation: CGPoint(x: -80, y: 10)) == .next)
+        #expect(HomeChannelSwipePolicy.direction(translation: CGPoint(x: 80, y: -10)) == .previous)
+        #expect(HomeChannelSwipePolicy.direction(translation: CGPoint(x: 63, y: 0)) == nil)
+        #expect(HomeChannelSwipePolicy.direction(translation: CGPoint(x: 100, y: 85)) == nil)
+        #expect(HomeChannelSwipePolicy.direction(translation: CGPoint(x: 0, y: 250)) == nil)
+        #expect(HomeChannelSwipePolicy.adjacent(.recommendation, direction: .next) == .hot)
+        #expect(HomeChannelSwipePolicy.adjacent(.hot, direction: .previous) == .recommendation)
+        #expect(HomeChannelSwipePolicy.adjacent(.recommendation, direction: .previous) == nil)
+        #expect(HomeChannelSwipePolicy.adjacent(.hot, direction: .next) == nil)
+    }
+}
+
+@MainActor
 @Suite(.serialized)
 struct HotFeedModelTests {
     @Test

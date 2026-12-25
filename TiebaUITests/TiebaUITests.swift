@@ -69,6 +69,75 @@ final class TiebaUITests: XCTestCase {
     }
 
     @MainActor
+    func testHomeChannelSwipesAndTabReselectKeepPositions() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-recommendation-multi-page"])
+        let segments = app.segmentedControls["home-content-source"]
+        let recommended = segments.buttons["推荐"]
+        let hot = segments.buttons["热榜"]
+        let first = app.descendants(matching: .any)["recommended-thread-row-20260729"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertTrue(recommended.isSelected)
+
+        // Vertical drags must scroll the recommendation feed without switching.
+        let collection = app.collectionViews.firstMatch
+        let list = app.tables.firstMatch.exists ? app.tables.firstMatch :
+            (collection.exists ? collection : app.scrollViews.firstMatch)
+        XCTAssertTrue(list.exists)
+        list.swipeUp()
+        list.swipeUp()
+        XCTAssertTrue(recommended.isSelected)
+        XCTAssertFalse(first.isHittable, "Recommendation was not actually scrolled.")
+        let rowCandidates = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "recommended-thread-row-"))
+        let marker = try XCTUnwrap(rowCandidates.allElementsBoundByIndex.first {
+            $0.isHittable && $0.frame.midY > app.frame.height * 0.35 && $0.frame.midY < app.frame.height * 0.75
+        })
+        let markerID = marker.identifier
+        let originalY = marker.frame.midY
+        marker.swipeLeft()
+        let hotSelected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in hot.isSelected }, object: hot)
+        wait(for: [hotSelected], timeout: 8)
+        let hotRow = app.descendants(matching: .any)["thread-row-20260728"].firstMatch
+        XCTAssertTrue(hotRow.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.descendants(matching: .any)[markerID].firstMatch.exists, "Inactive source must not be exposed.")
+        hotRow.swipeLeft()
+        XCTAssertTrue(hot.isSelected, "Hot is the last channel; never wrap to recommendation.")
+
+        // The horizontal topic strip and its tap action own their own gestures.
+        let topicStrip = app.descendants(matching: .any)["home-hot-topic-strip"].firstMatch
+        XCTAssertTrue(topicStrip.waitForExistence(timeout: 5))
+        topicStrip.swipeRight()
+        XCTAssertTrue(hot.isSelected, "Dragging the topic strip must not switch sources.")
+        let topic = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "热榜第")).firstMatch
+        XCTAssertTrue(topic.exists); topic.tap()
+        XCTAssertTrue(hot.isSelected)
+        hotRow.swipeRight()
+        let recommendationSelected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in recommended.isSelected }, object: recommended)
+        wait(for: [recommendationSelected], timeout: 8)
+        let restored = app.descendants(matching: .any)[markerID].firstMatch
+        XCTAssertTrue(restored.waitForExistence(timeout: 5) && restored.isHittable)
+        XCTAssertLessThan(abs(restored.frame.midY - originalY), 30)
+        XCTAssertFalse(first.isHittable)
+
+        // Returning from a different native tab keeps the active feed position.
+        app.tabBars.buttons["我的"].tap()
+        app.tabBars.buttons["首页"].tap()
+        XCTAssertTrue(restored.waitForExistence(timeout: 5) && restored.isHittable)
+        XCTAssertLessThan(abs(restored.frame.midY - originalY), 30)
+        XCTAssertTrue(recommended.isSelected && !first.isHittable)
+
+        // A second tap on the already-selected native tab is the only reset.
+        app.tabBars.buttons["首页"].tap()
+        let top = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: first)
+        wait(for: [top], timeout: 5)
+        XCTAssertTrue(recommended.isSelected)
+        hot.tap()
+        XCTAssertTrue(hotRow.waitForExistence(timeout: 5))
+        app.tabBars.buttons["首页"].tap()
+        XCTAssertTrue(hot.isSelected, "Reselecting the tab must never switch sources.")
+    }
+
+    @MainActor
     func testGalleryPullDismissPreservesPageZoomAndReadingPosition() throws {
         let app = launchFixtureApp(extraArguments: ["-ui-testing-gallery-pull"])
         app.tabBars.buttons["我的"].tap()
