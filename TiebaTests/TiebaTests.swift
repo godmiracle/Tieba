@@ -2022,3 +2022,27 @@ private final class ForumPaginationFixture: TiebaReadOnlyServing {
     func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] { throw TestError.offline }
     func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage { throw TestError.offline }
 }
+
+
+@MainActor
+struct ThreadGalleryDragPolicyTests {
+    @Test func onlyFitDownwardDominantLongDragDismisses() {
+        let down = CGSize(width: 15, height: 60)
+        #expect(ThreadGalleryDragPolicy.axis(translation: down, scale: 1) == .down)
+        #expect(ThreadGalleryDragPolicy.axis(translation: CGSize(width: 100, height: 50), scale: 1) == .horizontal)
+        #expect(ThreadGalleryDragPolicy.axis(translation: CGSize(width: 0, height: -150), scale: 1) == .other)
+        #expect(ThreadGalleryDragPolicy.axis(translation: down, scale: 2) == .pan)
+        #expect(!ThreadGalleryDragPolicy.shouldDismiss(axis: .down, translation: down, scale: 1, height: 700))
+        #expect(!ThreadGalleryDragPolicy.shouldDismiss(axis: .down, translation: CGSize(width: 180, height: 200), scale: 1, height: 700))
+        #expect(!ThreadGalleryDragPolicy.shouldDismiss(axis: .other, translation: CGSize(width: 0, height: 250), scale: 1, height: 700))
+        #expect(!ThreadGalleryDragPolicy.shouldDismiss(axis: .pan, translation: CGSize(width: 0, height: 250), scale: 2, height: 700))
+        #expect(ThreadGalleryDragPolicy.shouldDismiss(axis: .down, translation: CGSize(width: 15, height: 250), scale: 1, height: 700))
+        #expect(ThreadGalleryDragPolicy.clampPan(CGSize(width: 900, height: -900), viewport: CGSize(width: 400, height: 800), scale: 2) == CGSize(width: 200, height: -400))
+        #expect(ThreadGalleryDragPolicy.pageDirection(axis: .horizontal, translation: CGSize(width: -130, height: 20), scale: 1, width: 400) == 1)
+        #expect(ThreadGalleryDragPolicy.pageDirection(axis: .horizontal, translation: CGSize(width: 130, height: 20), scale: 1, width: 400) == -1)
+        #expect(ThreadGalleryDragPolicy.pageDirection(axis: .horizontal, translation: CGSize(width: 130, height: 20), scale: 2, width: 400) == nil)
+        #expect(ThreadGalleryDragPolicy.pageDirection(axis: .down, translation: CGSize(width: 130, height: 20), scale: 1, width: 400) == nil)
+        #expect(ThreadGalleryDragPolicy.threshold(height: 300) == 100)
+        #expect(ThreadGalleryDragPolicy.threshold(height: 1200) == 180)
+    }
+}
