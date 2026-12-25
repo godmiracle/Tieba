@@ -98,8 +98,8 @@ final class TiebaUITests: XCTestCase {
         let hotSelected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in hot.isSelected }, object: hot)
         wait(for: [hotSelected], timeout: 8)
         let hotRow = app.descendants(matching: .any)["thread-row-20260728"].firstMatch
-        XCTAssertTrue(hotRow.waitForExistence(timeout: 8))
-        XCTAssertFalse(app.descendants(matching: .any)[markerID].firstMatch.exists, "Inactive source must not be exposed.")
+        XCTAssertTrue(hotRow.waitForExistence(timeout: 8) && hotRow.isHittable)
+        XCTAssertFalse(app.descendants(matching: .any)[markerID].firstMatch.isHittable, "Inactive cached source must not receive touches.")
         hotRow.swipeLeft()
         XCTAssertTrue(hot.isSelected, "Hot is the last channel; never wrap to recommendation.")
 
