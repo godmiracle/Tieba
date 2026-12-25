@@ -1,7 +1,7 @@
 import Foundation
 
-/// A user-confirmed reading anchor, not a claim about every row SwiftUI
-/// pre-renders. Only stable server IDs and a successfully requested page.
+/// A confirmed reading anchor; hand pins and actual visible reading
+/// progression use separate stores. Never infer from row pre-rendering.
 struct LocalReadingPosition: Codable, Equatable, Sendable {
     let threadID: Int64
     let postID: Int64
@@ -14,11 +14,14 @@ struct LocalReadingPosition: Codable, Equatable, Sendable {
     }
 }
 
+enum ReadingPositionKind: Hashable { case manual, automatic }
+
 @MainActor
 final class LocalReadingPositionStore {
     static let storageKey = "tieba.local-reading-position.v1"
+    static let automaticStorageKey = "tieba.automatic-reading-position.v1"
     private let defaults: UserDefaults?
-    private var memory: [LocalReadingPosition] = []
+    private var memory: [ReadingPositionKind: [LocalReadingPosition]] = [:]
     private let limit: Int
 
     init(defaults: UserDefaults? = nil, limit: Int = 200) {
@@ -37,40 +40,44 @@ final class LocalReadingPositionStore {
         return .init(defaults: .standard)
     }
 
-    func position(for threadID: Int64) -> LocalReadingPosition? {
-        read()?.filter { $0.threadID == threadID && $0.isValid }
+    func position(for threadID: Int64, kind: ReadingPositionKind = .manual) -> LocalReadingPosition? {
+        read(kind)?.filter { $0.threadID == threadID && $0.isValid }
             .max(by: { $0.savedAt < $1.savedAt })
     }
 
     @discardableResult
-    func save(_ position: LocalReadingPosition) -> Bool {
-        guard position.isValid, var records = read(), records.allSatisfy(\.isValid) else { return false }
+    func save(_ position: LocalReadingPosition, kind: ReadingPositionKind = .manual) -> Bool {
+        guard position.isValid, var records = read(kind), records.allSatisfy(\.isValid) else { return false }
         records.removeAll { $0.threadID == position.threadID }
         records.append(position)
-        return write(Array(records.sorted { $0.savedAt > $1.savedAt }.prefix(limit)))
+        return write(Array(records.sorted { $0.savedAt > $1.savedAt }.prefix(limit)), kind: kind)
     }
 
     @discardableResult
-    func remove(threadID: Int64) -> Bool {
-        guard var records = read(), records.allSatisfy(\.isValid) else { return false }
+    func remove(threadID: Int64, kind: ReadingPositionKind = .manual) -> Bool {
+        guard var records = read(kind), records.allSatisfy(\.isValid) else { return false }
         records.removeAll { $0.threadID == threadID }
-        return write(records)
+        return write(records, kind: kind)
     }
 
-    private func read() -> [LocalReadingPosition]? {
-        guard let defaults else { return memory }
-        guard let value = defaults.object(forKey: Self.storageKey) else { return [] }
+    private func key(_ kind: ReadingPositionKind) -> String {
+        kind == .manual ? Self.storageKey : Self.automaticStorageKey
+    }
+
+    private func read(_ kind: ReadingPositionKind) -> [LocalReadingPosition]? {
+        guard let defaults else { return memory[kind] ?? [] }
+        guard let value = defaults.object(forKey: key(kind)) else { return [] }
         guard let data = value as? Data else { return nil }
         // Refuse to overwrite an undecodable snapshot (including a future format).
         return try? JSONDecoder().decode([LocalReadingPosition].self, from: data)
     }
 
-    private func write(_ records: [LocalReadingPosition]) -> Bool {
+    private func write(_ records: [LocalReadingPosition], kind: ReadingPositionKind) -> Bool {
         if let defaults {
             guard let data = try? JSONEncoder().encode(records) else { return false }
-            defaults.set(data, forKey: Self.storageKey)
+            defaults.set(data, forKey: key(kind))
         } else {
-            memory = records
+            memory[kind] = records
         }
         return true
     }

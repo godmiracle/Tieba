@@ -62,6 +62,79 @@ final class ReadingPositionUITests: XCTestCase {
         let clear = app.buttons["thread-clear-reading-position"]
         XCTAssertTrue(clear.waitForExistence(timeout: 5))
         clear.tap()
-        XCTAssertTrue(menu.waitForNonExistence(timeout: 5))
+        if menu.exists {
+            // New automatic progress is independent; manual clear must
+            // remove only the hand pin, never implicitly erase auto progress.
+            menu.tap()
+            XCTAssertFalse(app.buttons["thread-resume-position"].exists)
+            XCTAssertTrue(app.buttons["thread-resume-automatic"].exists)
+        } else {
+            XCTAssertTrue(menu.waitForNonExistence(timeout: 5))
+        }
+    }
+
+    @MainActor
+    func testUserScrollRecordsAutomaticAnchorWithoutReplacingHandPin() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["-ui-testing-fixtures", "-ui-testing-detail-multi-page"]
+        app.launch()
+        let home = app.segmentedControls["home-content-source"]
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        home.buttons["热榜"].tap()
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "thread-row-")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        let first = app.buttons["thread-mark-reading-1"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        let menu = app.buttons["thread-reading-position-menu"]
+        XCTAssertFalse(menu.exists, "Initial rendering is not a user scroll")
+        first.tap()
+        let reader = app.tables.firstMatch.exists ? app.tables.firstMatch :
+            (app.collectionViews.firstMatch.exists ? app.collectionViews.firstMatch : app.scrollViews.firstMatch)
+        let target = app.buttons["thread-mark-reading-13"]
+        for _ in 0..<8 where !target.isHittable { reader.swipeUp() }
+        XCTAssertTrue(target.isHittable)
+        // Allow the single list-level idle debounce; menu now contains both
+        // independent anchors. The manual pin must still be floor 1.
+        let automaticMenuReady = NSPredicate(format: "exists == true")
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        // XCTest wait before opening the menu allows the observable model to settle.
+        let settled = XCTNSPredicateExpectation(predicate: automaticMenuReady, object: target)
+        wait(for: [settled], timeout: 5)
+        // Closing and reopening the menu if needed must not create progress.
+        menu.tap()
+        let autoResume = app.buttons["thread-resume-automatic"]
+        XCTAssertTrue(autoResume.waitForExistence(timeout: 5), "Visible user scrolling should produce an automatic anchor")
+        let manualResume = app.buttons["thread-resume-position"]
+        XCTAssertTrue(manualResume.exists)
+        XCTAssertTrue(manualResume.label.contains("第1楼"))
+        XCTAssertFalse(autoResume.label.contains("第1楼"))
+        let autoLabel = autoResume.label
+        guard let range = autoLabel.range(of: #"第[0-9]+楼"#, options: .regularExpression),
+              let savedFloor = Int(autoLabel[range].dropFirst().dropLast()) else {
+            XCTFail("自动续读必须提供真实可辨认楼层")
+            return
+        }
+        XCTAssertGreaterThan(savedFloor, 1)
+
+        // Dismiss the native menu, leave the reader, and re-enter the same
+        // fixture thread. Actual automatic resume must find its stored floor,
+        // not merely advertise a menu item.
+        reader.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.55)).tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        XCTAssertTrue(autoResume.waitForExistence(timeout: 5))
+        XCTAssertEqual(autoResume.label, autoLabel)
+        autoResume.tap()
+        let resumed = app.buttons["thread-mark-reading-\(savedFloor)"]
+        XCTAssertTrue(resumed.waitForExistence(timeout: 8))
+        XCTAssertTrue(resumed.isHittable, "自动续读必须恢复到实际可见目标楼层")
+        XCTAssertFalse(resumed.label.contains("已标记"), "自动记录不能伪装成手动标记")
     }
 }

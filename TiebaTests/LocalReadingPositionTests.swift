@@ -136,6 +136,139 @@ struct LocalReadingPositionTests {
         #expect(model.readingPosition == nil)
     }
 
+    @Test
+    func automaticAndManualRecordsAreIndependentAndBadAutomaticBytesArePreserved() throws {
+        let name = "tieba.auto-position.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = LocalReadingPositionStore(defaults: defaults)
+        let hand = position(thread: 100, post: 30, page: 3, date: 1)
+        let auto = position(thread: 100, post: 40, page: 4, date: 2)
+        #expect(store.save(hand))
+        let manualBytes = defaults.data(forKey: LocalReadingPositionStore.storageKey)
+        #expect(store.save(auto, kind: .automatic))
+        #expect(store.position(for: 100) == hand)
+        #expect(store.position(for: 100, kind: .automatic) == auto)
+        #expect(defaults.data(forKey: LocalReadingPositionStore.storageKey) == manualBytes)
+        let bad = Data("future".utf8)
+        defaults.set(bad, forKey: LocalReadingPositionStore.automaticStorageKey)
+        #expect(!store.save(auto, kind: .automatic))
+        #expect(!store.remove(threadID: 100, kind: .automatic))
+        #expect(defaults.data(forKey: LocalReadingPositionStore.automaticStorageKey) == bad)
+        #expect(store.remove(threadID: 100))
+        #expect(defaults.data(forKey: LocalReadingPositionStore.automaticStorageKey) == bad)
+    }
+
+    @Test
+    func automaticCaptureRequiresUserScrollAndConfirmedVisibleFloor() async {
+        let store = LocalReadingPositionStore()
+        let service = ResumeDetailService(pages: [
+            1: makePage(1, posts: [post(10, floor: 1), post(11, floor: 2)]),
+            2: makePage(2, posts: [post(20, floor: 31)])
+        ])
+        let model = NativeThreadDetailModel(thread: summary, service: service, positionStore: store,
+                                            automaticDebounce: .milliseconds(1))
+        await model.loadIfNeeded()
+        model.readingVisibilityChanged(postID: 10, visible: true)
+        model.automaticUserScrollEnded() // initial render, no real interaction
+        await model.awaitAutomaticCaptureForTesting()
+        #expect(model.automaticReadingPosition == nil)
+        model.markReadingPosition(model.posts[0])
+        model.automaticUserScrollBegan()
+        model.readingVisibilityChanged(postID: 11, visible: true)
+        model.readingVisibilityChanged(postID: 99, visible: true) // not a loaded confirmed post
+        model.automaticUserScrollEnded()
+        await model.awaitAutomaticCaptureForTesting()
+        #expect(model.automaticReadingPosition?.postID == 11)
+        #expect(model.readingPosition?.postID == 10)
+        await model.loadMore()
+        model.automaticUserScrollBegan()
+        model.readingVisibilityChanged(postID: 20, visible: true)
+        model.automaticUserScrollEnded()
+        await model.awaitAutomaticCaptureForTesting()
+        #expect(model.automaticReadingPosition?.page == 2)
+        #expect(await model.restoreReadingPosition(kind: .automatic) == 20)
+        #expect(model.favoritePostID == 10)
+        #expect(model.readingPosition?.postID == 10)
+        model.clearReadingPosition(kind: .automatic)
+        #expect(model.automaticReadingPosition == nil)
+        #expect(model.readingPosition?.postID == 10)
+    }
+
+    @Test
+    func autoCaptureInvalidationBeforeSettleAndMissingPageNeverOverwritePriorAnchor() async {
+        let store = LocalReadingPositionStore()
+        let saved = position(thread: 100, post: 40, page: 4, date: 10)
+        #expect(store.save(saved, kind: .automatic))
+        let service = ResumeDetailService(pages: [1: makePage(1, posts: [post(10, floor: 1)])])
+        let model = NativeThreadDetailModel(thread: summary, service: service, positionStore: store,
+                                            automaticDebounce: .milliseconds(30))
+        await model.loadIfNeeded()
+        model.readingVisibilityChanged(postID: 10, visible: true)
+        model.automaticUserScrollBegan()
+        model.automaticUserScrollEnded()
+        model.invalidateAutomaticCapture(clearVisible: true) // sheet, navigation, programmatic scroll
+        try? await Task.sleep(for: .milliseconds(45))
+        #expect(store.position(for: 100, kind: .automatic) == saved)
+        service.pages[1] = makePage(0, posts: [post(10, floor: 1)])
+        await model.reload()
+        model.readingVisibilityChanged(postID: 10, visible: true)
+        model.automaticUserScrollBegan()
+        model.automaticUserScrollEnded()
+        await model.awaitAutomaticCaptureForTesting()
+        #expect(store.position(for: 100, kind: .automatic) == saved)
+    }
+
+    @Test
+    func publicLinkOpensOnlyVerifiedAnonymousPageWithoutSecondFetch() async throws {
+        let service = ResumeDetailService(pages: [1: makePage(1, posts: [post(10, floor: 1)])])
+        let model = PublicThreadLinkModel(service: service, positionStore: LocalReadingPositionStore())
+        model.submit("https://tieba.baidu.com/p/100?share=fixture&pid=99#floor")
+        await model.load(revision: model.revision)
+        let reader = try #require(model.reader)
+        #expect(model.state == .ready)
+        #expect(reader.summary.id == 100)
+        #expect(reader.summary.agreeCount == nil)
+        #expect(reader.favoritePostID == 10)
+        #expect(service.requests == [.init(threadID: 100, page: 1, pageSize: 30, onlyThreadAuthor: false)])
+        await reader.loadIfNeeded()
+        #expect(service.requests.count == 1)
+        let visited = try #require(reader.consumeSuccessfulVisit())
+        #expect(visited.id == 100 && visited.title == summary.title)
+        let snapshot = LocalThreadSnapshot(thread: visited)
+        let encoded = try JSONEncoder().encode(snapshot)
+        let legacyJSON = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(legacyJSON["agreeCount"] is NSNumber) // v1 field stays readable
+        #expect(try JSONDecoder().decode(LocalThreadSnapshot.self, from: encoded).threadSummary.agreeCount == nil)
+        #expect(reader.consumeSuccessfulVisit() == nil)
+
+        model.submit("https://tieba.baidu.com/p/101") // response still describes 100
+        await model.load(revision: model.revision)
+        #expect(model.reader == nil)
+        if case .failed = model.state {} else { Issue.record("Mismatched link accepted") }
+
+        model.submit("https://other.invalid/p/100")
+        let requestsBeforeInvalid = service.requests.count
+        await model.load(revision: model.revision)
+        #expect(service.requests.count == requestsBeforeInvalid)
+    }
+
+    @Test
+    func publicLinkCancelledLateResponseCannotOpenReader() async {
+        let service = ResumeDetailService(pages: [1: makePage(1, posts: [post(10, floor: 1)])])
+        service.suspendPage = 1
+        let model = PublicThreadLinkModel(service: service, positionStore: LocalReadingPositionStore())
+        model.submit("https://tieba.baidu.com/p/100")
+        let revision = model.revision
+        let pending = Task { await model.load(revision: revision) }
+        await service.waitForSuspendedRequest()
+        model.cancel()
+        service.finishSuspendedRequest(with: makePage(1, posts: [post(10, floor: 1)]))
+        await pending.value
+        #expect(model.reader == nil)
+        #expect(model.state == .idle)
+    }
+
     private var summary: ThreadSummary {
         .init(id: 100, forumName: "测试", title: "本机测试帖", summary: "", authorName: "",
               avatarURL: nil, replyCount: 150, agreeCount: 0, createdAt: .now)

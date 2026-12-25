@@ -125,6 +125,39 @@ struct LocalProfileLibraryTests {
         let library = LocalProfileLibraryModel(store: UserDefaultsLocalProfileLibraryStore(defaults: defaults))
 
         #expect(library.browsingRecords.isEmpty)
+        #expect(library.isReadOnly)
+        let bad = Data("not-json".utf8)
+        library.recordVisit(makeReadOnlyTestThread(id: 100))
+        library.removeBrowsingRecords(ids: [100])
+        library.clearBrowsingRecords()
+        #expect(defaults.data(forKey: UserDefaultsLocalProfileLibraryStore.Key.browsing) == bad)
+    }
+
+    @Test
+    func wrongTypeAndExternalCorruptionAreNotOverwrittenByHistoryManagement() throws {
+        let suiteName = "TiebaTests.LocalProfileProtection.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let key = UserDefaultsLocalProfileLibraryStore.Key.browsing
+        defaults.set("synthetic-unsupported", forKey: key)
+        let store = UserDefaultsLocalProfileLibraryStore(defaults: defaults)
+        let library = LocalProfileLibraryModel(store: store)
+        #expect(library.isReadOnly)
+        library.clearBrowsingRecords()
+        #expect(defaults.string(forKey: key) == "synthetic-unsupported")
+        // An explicit, externally restored readable snapshot can be re-read.
+        defaults.removeObject(forKey: key)
+        library.reloadBrowsingRecords()
+        #expect(!library.isReadOnly)
+        library.recordVisit(makeReadOnlyTestThread(id: 100))
+        #expect(library.browsingRecords.map(\.id) == [100])
+        let bad = Data("future-schema".utf8)
+        defaults.set(bad, forKey: key)
+        library.recordVisit(makeReadOnlyTestThread(id: 101))
+        #expect(library.isReadOnly)
+        #expect(library.browsingRecords.map(\.id) == [100])
+        library.clearBrowsingRecords()
+        #expect(defaults.data(forKey: key) == bad)
     }
 
     @Test
