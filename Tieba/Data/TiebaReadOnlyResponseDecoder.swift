@@ -204,6 +204,8 @@ private extension Array where Element == TBProtoPbContent {
                 return .link(text: proto.text, url: secureURL(proto.link))
             case 2, 11:
                 return .emoji(proto.text.isEmpty ? proto.c : proto.text)
+            case 5:
+                return .video(ThreadVideoSource.directURL(proto.link))
             case 3, 20:
                 let preview = secureURL(proto.cdnSrc.isEmpty ? proto.src : proto.cdnSrc)
                 if let original = secureURL(proto.originSrc), ThreadGalleryImage.isTrustedOriginal(original) {

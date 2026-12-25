@@ -18,6 +18,13 @@ final class NativeThreadDetailModel {
     private(set) var hasMore = false
     private(set) var isLoadingMore = false
     private(set) var appendError: String?
+    private(set) var readingPosition: LocalReadingPosition?
+    private(set) var readingPositionError: String?
+    private(set) var isRestoringReadingPosition = false
+    private(set) var startsAfterFirstPage = false
+    private(set) var favoritePostID: Int64?
+    @ObservationIgnored private var confirmedPages: [Int64: Int] = [:]
+    private let positionStore: LocalReadingPositionStore
 
     private let threadSummary: ThreadSummary
     private let service: any TiebaReadOnlyServing
@@ -30,11 +37,18 @@ final class NativeThreadDetailModel {
     init(thread: ThreadSummary) {
         self.threadSummary = thread
         self.service = URLSessionTiebaReadOnlyClient()
+        let store = LocalReadingPositionStore.appStore()
+        self.positionStore = store
+        self.readingPosition = store.position(for: thread.id)
     }
 
-    init(thread: ThreadSummary, service: any TiebaReadOnlyServing) {
+    init(thread: ThreadSummary, service: any TiebaReadOnlyServing,
+         positionStore: LocalReadingPositionStore? = nil) {
         self.threadSummary = thread
         self.service = service
+        let store = positionStore ?? LocalReadingPositionStore()
+        self.positionStore = store
+        self.readingPosition = store.position(for: thread.id)
     }
 
     var title: String {
@@ -49,8 +63,93 @@ final class NativeThreadDetailModel {
         return threadSummary.withForumID(forumID)
     }
 
-    var favoritePostID: Int64? {
-        posts.first?.id
+    func canMarkReadingPosition(_ post: TiebaPost) -> Bool {
+        threadSummary.id > 0 && post.id > 0 && post.floor > 0
+            && (post.threadID == 0 || post.threadID == threadSummary.id)
+            && confirmedPages[post.id] != nil
+    }
+
+    func markReadingPosition(_ post: TiebaPost) {
+        guard canMarkReadingPosition(post), !isRestoringReadingPosition, let page = confirmedPages[post.id] else { return }
+        let position = LocalReadingPosition(threadID: threadSummary.id, postID: post.id,
+                                            floor: post.floor, page: page, savedAt: .now)
+        if positionStore.save(position) {
+            readingPosition = position
+            readingPositionError = nil
+        } else {
+            readingPositionError = "未能保存本机阅读位置，原有记录未修改。"
+        }
+    }
+
+    func clearReadingPosition() {
+        guard !isRestoringReadingPosition else { return }
+        if positionStore.remove(threadID: threadSummary.id) {
+            readingPosition = nil
+            readingPositionError = nil
+        } else {
+            readingPositionError = "未能清除本机阅读位置，原有记录未修改。"
+        }
+    }
+
+    /// Do not call this automatically on entry. Restore only after the user
+    /// requests it. Reuse the loaded window when possible; otherwise request
+    /// the recorded page once, and replace content only after verifying the
+    /// stable post ID belongs to the same thread.
+    func restoreReadingPosition() async -> Int64? {
+        guard state == .loaded, !isRestoringReadingPosition,
+              let position = readingPosition, position.isValid else { return nil }
+        readingPositionError = nil
+        if confirmedPages[position.postID] != nil,
+           posts.contains(where: { $0.id == position.postID && ($0.threadID == 0 || $0.threadID == threadSummary.id) }) {
+            return position.postID
+        }
+        requestGeneration &+= 1
+        let generation = requestGeneration
+        isLoadingMore = false
+        isRestoringReadingPosition = true
+        defer {
+            if generation == requestGeneration { isRestoringReadingPosition = false }
+        }
+        do {
+            let page = try await service.fetchPosts(.init(threadID: threadSummary.id, page: position.page,
+                                                         pageSize: pageSize, onlyThreadAuthor: false))
+            try Task.checkCancellation()
+            guard generation == requestGeneration else { return nil }
+            guard page.thread?.id == threadSummary.id,
+                  page.page.currentPage == position.page,
+                  page.posts.allSatisfy({ $0.threadID == 0 || $0.threadID == threadSummary.id }),
+                  page.posts.contains(where: { $0.id == position.postID }) else {
+                readingPositionError = "原阅读楼层已不可定位，可能发生删帖或分页变化。仍可从当前内容继续阅读。"
+                return nil
+            }
+            posts = Self.uniqueSortedPosts(page.posts)
+            confirmedPages = [:]
+            recordConfirmedPages(page, requestedPage: position.page)
+            thread = page.thread
+            currentPage = position.page
+            startsAfterFirstPage = position.page > 1
+            if position.page == 1 { favoritePostID = posts.first?.id }
+            hasMore = Self.shouldLoadMore(page: page, requestedPage: position.page, receivedNewPostCount: posts.count)
+            appendError = nil
+            return position.postID
+        } catch is CancellationError {
+            return nil
+        } catch {
+            guard generation == requestGeneration, !Task.isCancelled else { return nil }
+            readingPositionError = "上次阅读位置加载失败，可以继续当前内容或重试。"
+            return nil
+        }
+    }
+
+    private func recordConfirmedPages(_ page: TiebaPostPage, requestedPage: Int) {
+        let detailThreadID = page.thread?.id ?? 0
+        guard page.page.currentPage == requestedPage,
+              detailThreadID == 0 || detailThreadID == threadSummary.id else { return }
+        for post in page.posts where post.id > 0
+            && (post.threadID == threadSummary.id || (post.threadID == 0 && detailThreadID == threadSummary.id)) {
+            // A repeated post on a later page does not move its saved page.
+            if confirmedPages[post.id] == nil { confirmedPages[post.id] = requestedPage }
+        }
     }
 
     /// A sheet owns its own request state; the thread list never prefetches children.
@@ -85,6 +184,8 @@ final class NativeThreadDetailModel {
         currentPage = 0
         hasMore = false
         isLoadingMore = false
+        isRestoringReadingPosition = false
+        readingPositionError = nil
         appendError = nil
         state = .loading
         do {
@@ -97,6 +198,10 @@ final class NativeThreadDetailModel {
             guard generation == requestGeneration else { return }
             thread = page.thread
             posts = Self.uniqueSortedPosts(page.posts)
+            confirmedPages = [:]
+            recordConfirmedPages(page, requestedPage: 1)
+            startsAfterFirstPage = false
+            favoritePostID = posts.first?.id
             currentPage = Self.resolvedPage(in: page, requestedPage: 1)
             hasMore = Self.shouldLoadMore(
                 page: page,
@@ -117,7 +222,7 @@ final class NativeThreadDetailModel {
     }
 
     func loadMore() async {
-        guard state == .loaded, hasMore, !isLoadingMore else { return }
+        guard state == .loaded, hasMore, !isLoadingMore, !isRestoringReadingPosition else { return }
 
         let generation = requestGeneration
         let nextPage = max(currentPage + 1, 2)
@@ -140,6 +245,7 @@ final class NativeThreadDetailModel {
 
             let oldPostCount = posts.count
             posts = Self.uniqueSortedPosts(posts + page.posts)
+            recordConfirmedPages(page, requestedPage: nextPage)
             let receivedNewPostCount = posts.count - oldPostCount
             if let detailThread = page.thread, detailThread.id > 0 {
                 thread = detailThread

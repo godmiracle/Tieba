@@ -61,41 +61,13 @@ struct NativeThreadCommentsView: View {
 private struct NativeThreadCommentRow: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
     let comment: TiebaComment
-    @State private var selectedImage: ImageSelection?
-    private struct ImageSelection: Identifiable { let id: Int }
-    private var images: [ThreadGalleryImage] {
-        comment.fragments.compactMap(ThreadGalleryImage.from)
-            .filter { $0.preview.scheme?.lowercased() == "https" }
-    }
     var body: some View {
         let palette = readingThemeStore.theme.palette
         VStack(alignment: .leading, spacing: 6) {
             Text(comment.authorName.isEmpty ? "匿名用户" : comment.authorName)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(palette.primaryText)
-            ForEach(Array(comment.fragments.enumerated()), id: \.offset) { _, fragment in
-                switch fragment {
-                case .text(let text), .emoji(let text), .link(let text, _):
-                    Text(text).font(.body).foregroundStyle(palette.primaryText)
-                        .textSelection(.enabled)
-                case .image, .imageWithOriginal:
-                    if let media = ThreadGalleryImage.from(fragment), let index = images.firstIndex(of: media) {
-                        Button { selectedImage = .init(id: index) } label: {
-                            ThreadBoundedImage(url: media.preview) { phase in
-                                switch phase {
-                                case .empty: ProgressView()
-                                case .success(let image): image.resizable().scaledToFit()
-                                case .failure: Label("图片加载失败，点击重试", systemImage: "photo.badge.exclamationmark")
-                                }
-                            }.frame(maxWidth: .infinity, minHeight: 44)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("查看楼中楼图片")
-                    }
-                case .unknown:
-                    EmptyView()
-                }
-            }
+            ThreadOrderedContentView(fragments: comment.fragments, identity: "comment", postID: comment.id)
             if let time = comment.createdAt {
                 Text(time, style: .relative).font(.caption).foregroundStyle(palette.tertiaryText)
             }
@@ -103,8 +75,5 @@ private struct NativeThreadCommentRow: View {
         .padding(.vertical, 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("thread-comment-\(comment.id)")
-        .fullScreenCover(item: $selectedImage) { item in
-            ThreadImageGallery(images: images, index: item.id)
-        }
     }
 }

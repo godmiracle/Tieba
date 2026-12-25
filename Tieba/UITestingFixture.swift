@@ -373,7 +373,11 @@ enum UITestingFixture {
             TiebaPost(
                 id: threadID * 10 + Int64(floor), threadID: threadID, floor: floor, authorID: Int64(floor),
                 authorName: "本机用户", createdAt: nil, fragments: [.text(text)] +
-                    (ProcessInfo.processInfo.arguments.contains("-ui-testing-gallery-originals") ?
+                    (ProcessInfo.processInfo.arguments.contains("-ui-testing-ordered-media") ?
+                        [.text("视频前的内容"), .emoji("image_emoticon99"),
+                         .video(URL(string: "https://tb-video.bdstatic.com/fixture.mp4")),
+                         .text("视频后的内容"), .video(nil)] :
+                    ProcessInfo.processInfo.arguments.contains("-ui-testing-gallery-originals") ?
                         [.imageWithOriginal(preview: URL(string: "https://fixture.invalid/tieba-gallery-1.png"),
                                             original: URL(string: "https://tiebapic.baidu.com/fixture-original-1.png")!),
                          .imageWithOriginal(preview: URL(string: "https://fixture.invalid/tieba-gallery-2.png"),
