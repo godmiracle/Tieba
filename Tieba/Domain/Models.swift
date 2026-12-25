@@ -24,7 +24,8 @@ struct ThreadSummary: Identifiable, Hashable, Sendable {
     let avatarURL: URL?
     let replyCount: Int
     let agreeCount: Int
-    let createdAt: Date
+    let createdAt: Date?
+    let updatedAt: Date?
 
     init(
         id: Int64,
@@ -37,7 +38,8 @@ struct ThreadSummary: Identifiable, Hashable, Sendable {
         avatarURL: URL?,
         replyCount: Int,
         agreeCount: Int,
-        createdAt: Date
+        createdAt: Date?,
+        updatedAt: Date? = nil
     ) {
         self.id = id
         self.forumName = forumName
@@ -49,7 +51,8 @@ struct ThreadSummary: Identifiable, Hashable, Sendable {
         self.avatarURL = avatarURL
         self.replyCount = replyCount
         self.agreeCount = agreeCount
-        self.createdAt = createdAt
+        self.createdAt = TiebaReadingTime.validDate(createdAt)
+        self.updatedAt = TiebaReadingTime.validDate(updatedAt)
     }
 
     var webURL: URL {
@@ -68,7 +71,7 @@ struct ThreadSummary: Identifiable, Hashable, Sendable {
             avatarURL: avatarURL,
             replyCount: replyCount,
             agreeCount: agreeCount,
-            createdAt: createdAt
+            createdAt: createdAt, updatedAt: updatedAt
         )
     }
 }

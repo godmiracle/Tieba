@@ -68,9 +68,8 @@ private struct NativeThreadCommentRow: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(palette.primaryText)
             ThreadOrderedContentView(fragments: comment.fragments, identity: "comment", postID: comment.id)
-            if let time = comment.createdAt {
-                Text(time, style: .relative).font(.caption).foregroundStyle(palette.tertiaryText)
-            }
+            TiebaTimestampText(date: comment.createdAt, kind: .reply)
+                .font(.caption).foregroundStyle(palette.tertiaryText)
         }
         .padding(.vertical, 6)
         .accessibilityElement(children: .contain)

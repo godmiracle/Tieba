@@ -240,7 +240,7 @@ private struct LocalProfileRecordsView: View {
                         accountGeneration: accountGeneration
                     )
                 } label: {
-                    ProfileLibraryThreadRow(thread: record.snapshot.threadSummary, timestamp: record.lastViewedAt)
+                    ProfileLibraryThreadRow(thread: record.snapshot.threadSummary, timestamp: record.lastViewedAt, kind: .reading)
                 }
                 .accessibilityIdentifier("profile-browsing-row-\(record.id)")
                 .swipeActions {
@@ -353,7 +353,7 @@ private struct ProfileFavoritesView: View {
                             accountGeneration: generation
                         )
                     } label: {
-                        ProfileLibraryThreadRow(thread: record.thread, timestamp: record.savedAt)
+                        ProfileLibraryThreadRow(thread: record.thread, timestamp: record.savedAt, kind: .recorded)
                     }
                     .accessibilityIdentifier("profile-favorite-row-\(record.id)")
                 }
@@ -398,7 +398,8 @@ private struct ProfileFavoritesView: View {
 private struct ProfileLibraryThreadRow: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
     let thread: ThreadSummary
-    let timestamp: Date
+    let timestamp: Date?
+    let kind: TiebaTimestampKind
 
     private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
 
@@ -409,7 +410,7 @@ private struct ProfileLibraryThreadRow: View {
             HStack {
                 Text(thread.forumName + "吧")
                 Spacer()
-                Text(timestamp, style: .relative)
+                TiebaTimestampText(date: timestamp, kind: kind)
             }
             .font(.caption)
             .foregroundStyle(palette.secondaryText)

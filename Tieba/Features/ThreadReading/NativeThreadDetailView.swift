@@ -361,11 +361,9 @@ private struct NativeThreadPostRow: View {
                 .accessibilityIdentifier("thread-comments-\(post.id)")
             }
 
-            if let createdAt = post.createdAt {
-                Text(createdAt, style: .relative)
-                    .font(.caption2)
-                    .foregroundStyle(palette.tertiaryText)
-            }
+            TiebaTimestampText(date: post.createdAt, kind: post.floor == 1 ? .publication : .reply)
+                .font(.caption2)
+                .foregroundStyle(palette.tertiaryText)
         }
         .padding(.vertical, 12)
         .accessibilityElement(children: .contain)

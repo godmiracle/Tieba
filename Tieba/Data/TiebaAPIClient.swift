@@ -340,7 +340,7 @@ private struct ThreadPayload: Decodable {
     let avatar: String?
     let replyCount: Int
     let agreeCount: Int
-    let createdAt: TimeInterval
+    let createdAt: TimeInterval?
 
     enum CodingKeys: String, CodingKey {
         case id = "thread_id"
@@ -374,7 +374,7 @@ private struct ThreadPayload: Decodable {
         avatar = container.compatibleString(forKey: .avatar)
         replyCount = max(container.compatibleInteger(forKey: .replyCount) ?? 0, 0)
         agreeCount = max(container.compatibleInteger(forKey: .agreeCount) ?? 0, 0)
-        createdAt = container.compatibleTimeInterval(forKey: .createdAt) ?? 0
+        createdAt = container.compatibleTimeInterval(forKey: .createdAt)
     }
 
     var domainModel: ThreadSummary {
@@ -388,7 +388,7 @@ private struct ThreadPayload: Decodable {
             avatarURL: avatar.flatMap(secureURL),
             replyCount: replyCount,
             agreeCount: agreeCount,
-            createdAt: Date(timeIntervalSince1970: createdAt)
+            createdAt: createdAt.flatMap(TiebaReadingTime.date(fromUnixSeconds:))
         )
     }
 }

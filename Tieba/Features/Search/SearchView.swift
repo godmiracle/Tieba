@@ -371,7 +371,7 @@ final class SearchModel {
             avatarURL: nil,
             replyCount: 0,
             agreeCount: 0,
-            createdAt: result.createdAt ?? .now
+            createdAt: result.isComment ? nil : result.createdAt
         )
     }
 
@@ -822,11 +822,9 @@ private struct SearchResultRow: View {
                     .font(.caption)
                     .foregroundStyle(palette.accent)
                 Spacer()
-                if let createdAt = result.createdAt {
-                    Text(createdAt, style: .relative)
-                        .font(.caption)
-                        .foregroundStyle(palette.tertiaryText)
-                }
+                TiebaTimestampText(date: result.createdAt, kind: result.isComment ? .reply : .publication)
+                    .font(.caption)
+                    .foregroundStyle(palette.tertiaryText)
             }
 
             Text(result.title.isEmpty ? result.text : result.title)

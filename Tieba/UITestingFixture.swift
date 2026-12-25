@@ -3,6 +3,13 @@ import Foundation
 
 @MainActor
 enum UITestingFixture {
+    private static var fixtureYesterday: Date? {
+        guard ProcessInfo.processInfo.arguments.contains("-ui-testing-reading-times") else { return nil }
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: .now)
+        return calendar.date(byAdding: .day, value: -1, to: today)
+            .flatMap { calendar.date(bySettingHour: 12, minute: 34, second: 0, of: $0) }
+    }
     static func makeAppRootView() -> AppRootView {
         if ProcessInfo.processInfo.arguments.contains("-ui-testing-reset-reading-theme") {
             UserDefaults.standard.removeObject(forKey: ReadingThemeStore.storageKey)
@@ -372,7 +379,7 @@ enum UITestingFixture {
         private func makePost(threadID: Int64, floor: Int, text: String) -> TiebaPost {
             TiebaPost(
                 id: threadID * 10 + Int64(floor), threadID: threadID, floor: floor, authorID: Int64(floor),
-                authorName: "本机用户", createdAt: nil, fragments: [.text(text)] +
+                authorName: "本机用户", createdAt: UITestingFixture.fixtureYesterday, fragments: [.text(text)] +
                     (ProcessInfo.processInfo.arguments.contains("-ui-testing-ordered-media") ?
                         [.text("视频前的内容"), .emoji("image_emoticon99"),
                          .video(URL(string: "https://tb-video.bdstatic.com/fixture.mp4")),
@@ -389,7 +396,7 @@ enum UITestingFixture {
                     ProcessInfo.processInfo.arguments.contains("-ui-testing-reading-foundations") ?
                         [.image(URL(fileURLWithPath: "/nonexistent-tieba-fixture-1.png")),
                          .image(URL(fileURLWithPath: "/nonexistent-tieba-fixture-2.png"))] : []),
-                commentCount: ProcessInfo.processInfo.arguments.contains("-ui-testing-nested-comments") && floor == 1 ? 3 : 0
+                commentCount: (ProcessInfo.processInfo.arguments.contains("-ui-testing-nested-comments") || ProcessInfo.processInfo.arguments.contains("-ui-testing-reading-times")) && floor == 1 ? 3 : 0
             )
         }
 
@@ -435,11 +442,20 @@ enum UITestingFixture {
                                                  isPinned: false, isGood: false)
                 return TiebaThreadPage(forum: forum, page: responsePage, threads: request.page == 1 ? [thread] : [thread, second])
             }
+            if let yesterday = UITestingFixture.fixtureYesterday {
+                let older = Calendar.current.date(byAdding: .year, value: -1, to: yesterday)
+                let timed = TiebaReadOnlyThread(id: thread.id, forumID: 1, forumName: forum.name,
+                    title: thread.title, summary: thread.summary, authorName: thread.authorName,
+                    replyCount: 2, viewCount: 3, createdAt: older, updatedAt: yesterday,
+                    isPinned: false, isGood: request.category == .featured)
+                return TiebaThreadPage(forum: forum, page: page, threads: [timed])
+            }
             return TiebaThreadPage(forum: forum, page: page, threads: [thread])
         }
 
         func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage {
-            guard ProcessInfo.processInfo.arguments.contains("-ui-testing-nested-comments"),
+            guard ProcessInfo.processInfo.arguments.contains("-ui-testing-nested-comments") ||
+                  ProcessInfo.processInfo.arguments.contains("-ui-testing-reading-times"),
                   request.postID == request.threadID * 10 + 1 else {
                 throw TiebaReadOnlyClientError.invalidResponse
             }
@@ -451,7 +467,7 @@ enum UITestingFixture {
                                      totalPage: 2, hasMore: request.page == 1, hasPrevious: request.page > 1),
                          comments: ids.map { id in
                 .init(id: id, postID: request.postID, floor: Int(id - 300), authorID: id,
-                      authorName: "测试评论者", createdAt: nil, fragments: [.text("楼中楼测试回复 \(id)")])
+                      authorName: "测试评论者", createdAt: UITestingFixture.fixtureYesterday, fragments: [.text("楼中楼测试回复 \(id)")])
             })
         }
 
@@ -507,7 +523,7 @@ enum UITestingFixture {
             avatarURL: nil,
             replyCount: 1,
             agreeCount: 1,
-            createdAt: .now
+            createdAt: UITestingFixture.fixtureYesterday ?? .now
         )
 
         func fetchTopics() async throws -> [HotTopic] { [topic] }
