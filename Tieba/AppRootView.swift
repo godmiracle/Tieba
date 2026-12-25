@@ -41,13 +41,13 @@ struct AppRootView: View {
         detailService: any TiebaReadOnlyServing,
         accountLogin: AccountLoginModel,
         accountService: (any AuthenticatedTiebaServing)? = nil,
-        localFilterStore: LocalFilterStore = LocalFilterStore()
+        localFilterStore: LocalFilterStore? = nil
     ) {
         self.hotFeedModel = hotFeedModel
         self.recommendedPostFeed = recommendedPostFeed
         self.detailService = detailService
         _library = State(initialValue: library)
-        _localFilterStore = State(initialValue: localFilterStore)
+        _localFilterStore = State(initialValue: localFilterStore ?? LocalFilterStore())
         _accountLogin = State(initialValue: accountLogin)
         let service = accountService ?? URLSessionAuthenticatedTiebaClient(sessionAccessor: accountLogin)
         _authenticatedProfile = State(initialValue: AuthenticatedProfileModel(service: service, onExpired: { await accountLogin.expire() }, isAccountGenerationCurrent: { generation in accountLogin.state == .authenticated && accountLogin.sessionGeneration == generation }))
