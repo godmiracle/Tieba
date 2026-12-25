@@ -10,21 +10,23 @@ struct GalleryOriginalActionsTests {
     private let other = URL(string: "https://tiebapic.baidu.com/fails.png")!
 
     @Test func explicitOriginalFieldOnly() throws {
-        var image = TBProtoPbContent()
-        image.type = 3
-        image.cdnSrc = "https://tiebapic.baidu.com/preview.png"
-        image.originSrc = original.absoluteString
-        var unknown = image
-        unknown.originSrc = ""
-        unknown.bigCdnSrc = original.absoluteString
-        var invalid = image
-        invalid.originSrc = "https://tiebapic.baidu.com.evil.invalid/fake.png"
-        var post = TBProtoPost()
-        post.id = 200
-        post.content = [image, unknown, invalid]
-        var proto = TBProtoPbPageResIdl()
-        proto.data.postList = [post]
-        let decoded = try TiebaReadOnlyResponseDecoder().decodePostPage(from: proto.serializedData())
+        func image(origin: String, bigCDN: String = "") -> Data {
+            ProtoWire.message(5, ProtoWire.concat(
+                ProtoWire.varint(1, 3),
+                ProtoWire.string(8, "https://tiebapic.baidu.com/preview.png"),
+                ProtoWire.string(9, bigCDN),
+                ProtoWire.string(25, origin)
+            ))
+        }
+        // Independent wire fixture avoids recursive default equality in the
+        // existing hand-written SwiftProtobuf Message serialization path.
+        let wire = ProtoWire.message(2, ProtoWire.message(6, ProtoWire.concat(
+            ProtoWire.varint(1, 200),
+            image(origin: original.absoluteString),
+            image(origin: "", bigCDN: original.absoluteString),
+            image(origin: "https://tiebapic.baidu.com.evil.invalid/fake.png")
+        )))
+        let decoded = try TiebaReadOnlyResponseDecoder().decodePostPage(from: wire)
         let decodedPost = try #require(decoded.posts.first)
         let items = decodedPost.fragments.compactMap(ThreadGalleryImage.from)
         try #require(items.count == 3)
