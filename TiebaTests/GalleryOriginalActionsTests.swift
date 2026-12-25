@@ -25,10 +25,12 @@ struct GalleryOriginalActionsTests {
         var proto = TBProtoPbPageResIdl()
         proto.data.postList = [post]
         let decoded = try TiebaReadOnlyResponseDecoder().decodePostPage(from: proto.serializedData())
-        let items = decoded.posts[0].fragments.compactMap(ThreadGalleryImage.from)
-        #expect(items.count == 3)
+        let decodedPost = try #require(decoded.posts.first)
+        let items = decodedPost.fragments.compactMap(ThreadGalleryImage.from)
+        try #require(items.count == 3)
         #expect(items.map(\.original) == [original, nil, nil])
-        #expect(items[0].preview.absoluteString.hasSuffix("preview.png"))
+        let first = try #require(items.first)
+        #expect(first.preview.absoluteString.hasSuffix("preview.png"))
         #expect(!ThreadGalleryImage.isTrustedOriginal(URL(string: "https://user@tiebapic.baidu.com/a")!))
         #expect(!ThreadGalleryImage.isTrustedOriginal(URL(string: "https://tiebapic.baidu.com:444/a")!))
     }
