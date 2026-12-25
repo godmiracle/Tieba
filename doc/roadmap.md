@@ -74,4 +74,3 @@
 ### P2 开发版本、主线 IPA（候选）
 - [ ] App target Debug/Release 0.1.0 (2)，我的→关于真实 Bundle 版本，新增缺失/非法字段测试及 Mock UI；等待统一 15 Pro 设备验收。
 - [ ] 用户确认合 main 后，由标准 xcode-27 ARM64 hosted runner 仅 main push 生成未签名 ARM64 IPA 及完整性 manifest。候选 YAML、shell、project/scheme 静态检查通过；首次云端实际构建、artifact 下载与校验待验。无自动 Release/证书/写账号；runner 不可用明确记录。
-
