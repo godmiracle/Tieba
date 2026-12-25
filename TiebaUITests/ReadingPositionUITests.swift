@@ -111,5 +111,30 @@ final class ReadingPositionUITests: XCTestCase {
         XCTAssertTrue(manualResume.exists)
         XCTAssertTrue(manualResume.label.contains("第1楼"))
         XCTAssertFalse(autoResume.label.contains("第1楼"))
+        let autoLabel = autoResume.label
+        guard let range = autoLabel.range(of: #"第[0-9]+楼"#, options: .regularExpression),
+              let savedFloor = Int(autoLabel[range].dropFirst().dropLast()) else {
+            XCTFail("自动续读必须提供真实可辨认楼层")
+            return
+        }
+        XCTAssertGreaterThan(savedFloor, 1)
+
+        // Dismiss the native menu, leave the reader, and re-enter the same
+        // fixture thread. Actual automatic resume must find its stored floor,
+        // not merely advertise a menu item.
+        reader.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.55)).tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        XCTAssertTrue(autoResume.waitForExistence(timeout: 5))
+        XCTAssertEqual(autoResume.label, autoLabel)
+        autoResume.tap()
+        let resumed = app.buttons["thread-mark-reading-\(savedFloor)"]
+        XCTAssertTrue(resumed.waitForExistence(timeout: 8))
+        XCTAssertTrue(resumed.isHittable, "自动续读必须恢复到实际可见目标楼层")
+        XCTAssertFalse(resumed.label.contains("已标记"), "自动记录不能伪装成手动标记")
     }
 }
