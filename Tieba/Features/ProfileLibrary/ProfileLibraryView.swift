@@ -48,8 +48,11 @@ struct ProfileLibraryView: View {
                         ProfileLibraryEntryRow(
                             title: "我的收藏",
                             systemImage: "bookmark",
-                            count: favoritesModel?.favorites.count ?? 0,
-                            description: favoritesModel == nil ? "登录后同步" : "贴吧收藏"
+                            count: favoritesModel.flatMap { model in
+                                model.state == .loaded || model.state == .empty ? model.favorites.count : nil
+                            },
+                            description: favoritesModel == nil ? "登录后同步" :
+                                (favoritesModel?.hasMore == true ? "已加载的贴吧收藏" : "贴吧收藏")
                         )
                     }
                     .accessibilityIdentifier("profile-favorites-entry")
@@ -67,8 +70,8 @@ struct ProfileLibraryView: View {
                         ProfileLibraryEntryRow(
                             title: "浏览记录",
                             systemImage: "clock",
-                            count: library.browsingRecords.count,
-                            description: "最近打开的帖子"
+                            count: library.isReadOnly ? nil : library.browsingRecords.count,
+                            description: library.isReadOnly ? "本机记录无法读取，已保护" : "最近打开的帖子"
                         )
                     }
                     .accessibilityIdentifier("profile-browsing-entry")
@@ -79,7 +82,7 @@ struct ProfileLibraryView: View {
                         LocalFilterSettingsView()
                     } label: {
                         ProfileLibraryEntryRow(title: "本机屏蔽", systemImage: "eye.slash",
-                            count: localFilterStore.rules.count, description: "关键词、用户和贴吧")
+                            count: localFilterStore.isReadOnly ? nil : localFilterStore.rules.count, description: "关键词、用户和贴吧")
                     }
                     .accessibilityIdentifier("profile-local-filters-entry")
 
@@ -110,7 +113,7 @@ struct ProfileLibraryView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("本机资料", systemImage: "ellipsis.circle") {
                         Button("清空浏览记录", role: .destructive) { clearConfirmation = .browsing }
-                            .disabled(library.browsingRecords.isEmpty)
+                            .disabled(library.isReadOnly || library.browsingRecords.isEmpty)
                     }
                     .accessibilityIdentifier("profile-library-actions")
                 }
@@ -185,6 +188,7 @@ private struct LocalProfileRecordsView: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
     let kind: LocalProfileRecordsKind
     @State private var query = ""
+    @State private var confirmsClear = false
     @Bindable var library: LocalProfileLibraryModel
     private let detailService: any TiebaReadOnlyServing
     private let loginModel: AccountLoginModel
@@ -217,13 +221,35 @@ private struct LocalProfileRecordsView: View {
         .readingListAppearance(theme)
         .navigationTitle(kind.title)
         .searchable(text: $query, prompt: "搜索标题、贴吧或作者")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("清空", role: .destructive) { confirmsClear = true }
+                    .disabled(library.isReadOnly || library.browsingRecords.isEmpty)
+                    .accessibilityIdentifier("profile-browsing-clear")
+            }
+        }
+        .confirmationDialog("清空全部浏览记录？", isPresented: $confirmsClear, titleVisibility: .visible) {
+            Button("清空浏览记录", role: .destructive) { library.clearBrowsingRecords() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("仅清空浏览记录，不影响手动标记、自动阅读位置、屏蔽或贴吧收藏。")
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(kind.listAccessibilityIdentifier)
     }
 
     @ViewBuilder
     private var browsingContent: some View {
-        if library.browsingRecords.isEmpty {
+        if library.isReadOnly {
+            ContentUnavailableView {
+                Label("本机浏览记录无法读取", systemImage: "exclamationmark.shield")
+            } description: {
+                Text("已停止写入以保护原数据。不会将不可读记录当作空记录。")
+            } actions: {
+                Button("重新读取") { library.reloadBrowsingRecords() }
+            }
+            .accessibilityIdentifier("profile-browsing-readonly")
+        } else if library.browsingRecords.isEmpty {
             ContentUnavailableView("暂无浏览记录", systemImage: "clock", description: Text("成功打开的帖子会保存在本机。"))
                 .accessibilityIdentifier("profile-browsing-empty")
         } else if library.browsingRecords(matching: query).isEmpty {
@@ -256,7 +282,7 @@ private struct ProfileLibraryEntryRow: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
     let title: String
     let systemImage: String
-    let count: Int
+    let count: Int?
     let description: String
 
     private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
@@ -272,7 +298,7 @@ private struct ProfileLibraryEntryRow: View {
                 Text(title)
                     .font(.headline)
                     .foregroundStyle(palette.primaryText)
-                Text("\(count) 条 · \(description)")
+                Text(count.map { "\($0) 条 · \(description)" } ?? description)
                     .font(.subheadline)
                     .foregroundStyle(palette.secondaryText)
             }
