@@ -63,3 +63,7 @@
 - 真实小图匿名无 Cookie/凭据、拒绝重定向，最多收集2MiB实际响应体（流式上限）、ImageIO首帧降采样420px；缓存配置24MiB/96图预算，同URL并发共享，离屏最后订阅取消流。无真实播放、相册写入或外发。内存、连续快速滚动、线上封面请求/视频流及VoiceOver未作专项真机实测。
 - 时间格式默认使用本地时区的 Gregorian 日历，继续支持注入确定性 Calendar；新增 1 单测。iPhone 15 Pro 对代码树 41dd8a87d854cf426f8c5d6bf1b67c829189baa7 最终执行 181/181 单测（34 suites）及 4/4 入口 Mock UI：吧内21.227s、推荐16.924s 直点第二张显示2/4，视频合成失败回列表、文字才进详情；排序日期17.165s、详情及楼中楼日期13.946s。首轮也181+4通过，随后增加同URL共享/传输取消后全量复验；最终 TEST SUCCEEDED，T7 list-media-final-20261226-002333.xcresult。离线 fixture 无真实媒体/账户网络写入，未启用模拟器。首次执行因本机已安装正式 Xcode 而旧 beta 路径在编译前失败，改用当前 Xcode 后通过。
 - 同一生产源码正常签名 Release BUILD SUCCEEDED、codesign 严格校验通过，iPhone 15 Pro 原位覆盖安装及启动成功，按启动返回 PID 查询确认 Tieba 进程仍运行。Release executable SHA-256 76520da2ffca9891f82fb1cb551d3f435f4463d3448b5d179d656eae61d56901。仅本机测试安装，未改签名配置、未动其它设备、未正式发布。
+
+## 正文链接及少量明确表情（独立候选，待真机）
+
+- 保留服务器文本及原图片/视频顺序；内联安全HTTPS链接主动点击确认、未知@显示文本不猜UID；官方四个精确PNG路径 HEAD 200但本轮匿名PB样本未出现对应token，未知/失败保留原 token 或原文字。已补合成wire及Mock UI，未编译或启动设备，见 [合同证据](rich-body-contract.md)。
