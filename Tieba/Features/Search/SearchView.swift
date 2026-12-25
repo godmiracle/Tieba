@@ -138,7 +138,8 @@ final class SearchModel {
     @ObservationIgnored private var activeTask: Task<Void, Never>?
 
     init(service: any TiebaReadOnlyServing, initialForumName: String? = nil,
-         historyStore: any SearchHistoryStoring = LocalSearchHistoryStore()) {
+         historyStore: (any SearchHistoryStoring)? = nil) {
+        let historyStore = historyStore ?? LocalSearchHistoryStore()
         self.service = service
         self.historyStore = historyStore
         let normalizedForumName = Self.normalized(initialForumName ?? "")
