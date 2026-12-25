@@ -175,6 +175,7 @@ private enum LocalProfileRecordsKind: Hashable {
 private struct LocalProfileRecordsView: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
     let kind: LocalProfileRecordsKind
+    @State private var query = ""
     @Bindable var library: LocalProfileLibraryModel
     private let detailService: any TiebaReadOnlyServing
     private let loginModel: AccountLoginModel
@@ -206,6 +207,8 @@ private struct LocalProfileRecordsView: View {
         .listStyle(.insetGrouped)
         .readingListAppearance(theme)
         .navigationTitle(kind.title)
+        .searchable(text: $query, prompt: "搜索标题、贴吧或作者")
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(kind.listAccessibilityIdentifier)
     }
 
@@ -214,8 +217,10 @@ private struct LocalProfileRecordsView: View {
         if library.browsingRecords.isEmpty {
             ContentUnavailableView("暂无浏览记录", systemImage: "clock", description: Text("成功打开的帖子会保存在本机。"))
                 .accessibilityIdentifier("profile-browsing-empty")
+        } else if library.browsingRecords(matching: query).isEmpty {
+            ContentUnavailableView.search(text: query)
         } else {
-            ForEach(library.browsingRecords) { record in
+            ForEach(library.browsingRecords(matching: query)) { record in
                 NavigationLink {
                     NativeThreadDetailView(
                         thread: record.snapshot.threadSummary,
@@ -229,6 +234,10 @@ private struct LocalProfileRecordsView: View {
                     ProfileLibraryThreadRow(thread: record.snapshot.threadSummary, timestamp: record.lastViewedAt)
                 }
                 .accessibilityIdentifier("profile-browsing-row-\(record.id)")
+                .swipeActions {
+                    Button("删除", role: .destructive) { library.removeBrowsingRecords(ids: [record.id]) }
+                        .accessibilityLabel("删除此浏览记录")
+                }
             }
         }
     }

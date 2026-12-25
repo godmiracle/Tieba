@@ -316,6 +316,7 @@ struct SearchView: View {
         .background(theme.palette.pageBackground.ignoresSafeArea())
         .navigationTitle("搜索")
         .navigationBarTitleDisplayMode(.inline)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("search-view")
         .task {
             focusedField = .query

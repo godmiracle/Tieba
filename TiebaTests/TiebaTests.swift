@@ -52,6 +52,18 @@ struct ReadingThemeStoreTests {
 @MainActor
 @Suite(.serialized)
 struct LocalProfileLibraryTests {
+    @Test func historySearchAndSelectiveRemovalPersist() {
+        let store = InMemoryLocalProfileLibraryStore()
+        let library = LocalProfileLibraryModel(store: store)
+        library.recordVisit(makeReadOnlyTestThread(id: 1))
+        library.recordVisit(makeRecommendedPost(id: 2))
+        #expect(library.browsingRecords(matching: " SWIFT ").map(\.id) == [1])
+        #expect(library.browsingRecords(matching: "不存在").isEmpty)
+        #expect(library.browsingRecords(matching: "").count == 2)
+        library.removeBrowsingRecords(ids: [1, 999])
+        #expect(LocalProfileLibraryModel(store: store).browsingRecords.map(\.id) == [2])
+    }
+
     @Test
     func visitDeduplicatesCapsHistoryWhenBrowsingIsCleared() {
         let store = InMemoryLocalProfileLibraryStore()
@@ -1966,4 +1978,47 @@ extension TiebaReadOnlyServiceTests {
         #expect(page.threads.first?.authorName == "推荐作者")
         #expect(page.hasMore)
     }
+}
+
+
+@MainActor
+struct ForumThreadsPaginationTests {
+    @Test func paginationDeduplicatesRetriesAndStopsRepeatedPages() async {
+        let service = ForumPaginationFixture()
+        let model = ForumThreadsModel(forumName: "swift", service: service)
+        await model.loadIfNeeded()
+        #expect(model.threads.map(\.id) == [100] && model.hasMore)
+        await model.loadMore()
+        #expect(model.threads.map(\.id) == [100] && model.appendError != nil)
+        await model.loadMore()
+        #expect(model.threads.map(\.id) == [100, 101] && model.hasMore)
+        await model.loadMore()
+        #expect(model.threads.map(\.id) == [100, 101] && !model.hasMore)
+        let requested = service.requests
+        #expect(requested == [1, 2, 2, 3])
+    }
+}
+
+@MainActor
+private final class ForumPaginationFixture: TiebaReadOnlyServing {
+    private(set) var requests: [Int] = []
+    private var failed = false
+    func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage {
+        requests.append(request.page)
+        if request.page == 2 && !failed { failed = true; throw TestError.offline }
+        let ids: [Int64] = request.page == 1 ? [100, 100] : request.page == 2 ? [100, 101] : [101]
+        let rows = ids.map { id in
+            TiebaReadOnlyThread(id: id, forumID: 1, forumName: "swift", title: "帖子", summary: "",
+                                authorName: "用户", replyCount: 0, viewCount: 0, createdAt: nil,
+                                updatedAt: nil, isPinned: false, isGood: false)
+        }
+        return .init(forum: nil, page: .init(pageSize: 30, currentPage: request.page, totalCount: 3,
+                     totalPage: 4, hasMore: true, hasPrevious: request.page > 1), threads: rows)
+    }
+    func fetchForumInfo(_ request: TiebaForumInfoRequest) async throws -> TiebaForumInfo { throw TestError.offline }
+    func fetchPosts(_ request: TiebaPostPageRequest) async throws -> TiebaPostPage { throw TestError.offline }
+    func fetchComments(_ request: TiebaCommentPageRequest) async throws -> TiebaCommentPage { throw TestError.offline }
+    func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage { throw TestError.offline }
+    func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] { throw TestError.offline }
+    func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage { throw TestError.offline }
 }

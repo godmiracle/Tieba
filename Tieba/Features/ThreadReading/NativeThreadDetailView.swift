@@ -196,6 +196,7 @@ struct NativeThreadDetailView: View {
                     guard scrollState.hasScrolled, scrollState.nearBottom else { return }
                     Task { await model.loadMore() }
                 }
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("native-thread-detail")
 
                 if isShowingScrollToTop,
@@ -239,6 +240,13 @@ private struct ThreadDetailScrollState: Equatable {
 private struct NativeThreadPostRow: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
     let post: TiebaPost
+    @State private var imageSelection: ThreadImageSelection?
+    private var imageURLs: [URL] {
+        post.fragments.compactMap { fragment in
+            if case let .image(url?) = fragment { return url }
+            return nil
+        }
+    }
 
     private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
 
@@ -262,16 +270,22 @@ private struct NativeThreadPostRow: View {
                     .textSelection(.enabled)
             }
 
-            ForEach(Array(post.fragments.enumerated()), id: \.offset) { _, fragment in
-                if case let .image(url?) = fragment {
-                    AsyncImage(url: url) { image in
-                        image.resizable().scaledToFit()
-                    } placeholder: {
-                        ProgressView()
-                            .tint(palette.accent)
+            ForEach(Array(imageURLs.enumerated()), id: \.offset) { index, url in
+                Button { imageSelection = ThreadImageSelection(index: index) } label: {
+                    ThreadBoundedImage(url: url) { phase in
+                        switch phase {
+                        case .empty: ProgressView().tint(palette.accent)
+                        case .success(let image): image.resizable().scaledToFit()
+                        case .failure: Label("图片加载失败，点击重试", systemImage: "photo.badge.exclamationmark")
+                            .foregroundStyle(palette.secondaryText)
+                        }
                     }
+                    .frame(maxWidth: .infinity, minHeight: 44)
                     .clipShape(.rect(cornerRadius: 10))
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("查看楼层图片 \(index + 1)")
+                .accessibilityIdentifier("thread-image-\(post.id)-\(index)")
             }
 
             if let createdAt = post.createdAt {
@@ -281,7 +295,100 @@ private struct NativeThreadPostRow: View {
             }
         }
         .padding(.vertical, 12)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("native-thread-post-floor-\(post.floor)")
+        .fullScreenCover(item: $imageSelection) { item in
+            ThreadImageGallery(urls: imageURLs, index: item.index)
+        }
+    }
+}
+
+private struct ThreadImageSelection: Identifiable {
+    let index: Int
+    var id: Int { index }
+}
+
+private struct ThreadImageGallery: View {
+    let urls: [URL]
+    @State var index: Int
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black.ignoresSafeArea()
+            TabView(selection: $index) {
+                ForEach(Array(urls.enumerated()), id: \.offset) { offset, url in
+                    ThreadZoomImage(url: url).tag(offset)
+                }
+            }.tabViewStyle(.page(indexDisplayMode: .never))
+            HStack {
+                Button("关闭", systemImage: "xmark") { dismiss() }
+                    .accessibilityIdentifier("thread-gallery-close")
+                Spacer()
+                Text("\(index + 1) / \(urls.count)").accessibilityIdentifier("thread-gallery-index")
+            }.foregroundStyle(.white).padding()
+        }
+    }
+}
+
+private struct ThreadZoomImage: View {
+    let url: URL
+    @State private var scale: CGFloat = 1
+    @GestureState private var magnification: CGFloat = 1
+    @State private var request = UUID()
+
+    var body: some View {
+        ThreadBoundedImage(url: url) { phase in
+            switch phase {
+            case .empty: ProgressView().tint(.white)
+            case .success(let image):
+                image.resizable().scaledToFit()
+                    .scaleEffect(min(4, max(1, scale * magnification)))
+                    .gesture(MagnifyGesture().updating($magnification) { value, state, _ in
+                        state = value.magnification
+                    }.onEnded { value in scale = min(4, max(1, scale * value.magnification)) })
+                    .onTapGesture(count: 2) { scale = scale == 1 ? 2 : 1 }
+            case .failure:
+                VStack(spacing: 12) {
+                    Text("图片加载失败")
+                    Button("重试") { request = UUID() }
+                }.foregroundStyle(.white)
+            }
+        }.id(request).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// AsyncImage can remain in .empty indefinitely (e.g. unsupported file URLs).
+// Bound the visible loading state; changing the gallery request recreates it.
+private enum ThreadImagePhase {
+    case empty, success(Image), failure
+}
+
+private struct ThreadBoundedImage<Content: View>: View {
+    let url: URL
+    @ViewBuilder let content: (ThreadImagePhase) -> Content
+    @State private var timedOut = false
+
+    var body: some View {
+        if timedOut || url.scheme?.lowercased() != "https" ||
+            url.host?.isEmpty != false || url.user != nil || url.password != nil {
+            content(.failure)
+        } else {
+            AsyncImage(url: url) { phase in
+                switch phase {
+                case .empty:
+                    content(.empty).task {
+                        do {
+                            try await Task.sleep(for: .seconds(15))
+                            guard !Task.isCancelled else { return }
+                            timedOut = true
+                        } catch { }
+                    }
+                case .success(let image): content(.success(image))
+                case .failure: content(.failure)
+                @unknown default: content(.failure)
+                }
+            }
+        }
     }
 }

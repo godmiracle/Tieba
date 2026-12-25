@@ -69,6 +69,37 @@ final class TiebaUITests: XCTestCase {
     }
 
     @MainActor
+    func testReadingFoundationsForumPaginationAndHistory() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-reading-foundations"])
+        app.descendants(matching: .any)["home-search-entry"].firstMatch.tap()
+        let query = app.textFields["search-query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 5))
+        query.tap(); query.typeText("fixture")
+        app.buttons["search-submit"].tap()
+        let forum = app.descendants(matching: .any)["search-forum-result-1"].firstMatch
+        XCTAssertTrue(forum.waitForExistence(timeout: 5)); forum.tap()
+        let more = app.buttons["forum-threads-more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5)); more.tap()
+        let second = app.descendants(matching: .any)["forum-thread-row-20260799"].firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertFalse(more.exists)
+        second.tap()
+        let image = app.buttons["thread-image-202607991-0"]
+        XCTAssertTrue(image.waitForExistence(timeout: 5)); image.tap()
+        XCTAssertTrue(app.buttons["thread-gallery-close"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["图片加载失败"].waitForExistence(timeout: 5))
+        app.buttons["thread-gallery-close"].tap()
+        app.tabBars.buttons["我的"].tap()
+        app.descendants(matching: .any)["profile-browsing-entry"].firstMatch.tap()
+        let history = app.descendants(matching: .any)["profile-browsing-row-20260799"].firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+        history.swipeLeft()
+        app.buttons["删除此浏览记录"].tap()
+        XCTAssertFalse(history.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["profile-browsing-row-20260700"].firstMatch.exists)
+    }
+
+    @MainActor
     func testHomeSearchFindsForumAndOpensForumThreads() throws {
         let app = launchFixtureApp()
 

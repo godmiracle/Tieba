@@ -344,7 +344,11 @@ enum UITestingFixture {
         private func makePost(threadID: Int64, floor: Int, text: String) -> TiebaPost {
             TiebaPost(
                 id: threadID * 10 + Int64(floor), threadID: threadID, floor: floor, authorID: Int64(floor),
-                authorName: "本机用户", createdAt: nil, fragments: [.text(text)], commentCount: 0
+                authorName: "本机用户", createdAt: nil, fragments: [.text(text)] +
+                    (ProcessInfo.processInfo.arguments.contains("-ui-testing-reading-foundations") ?
+                        [.image(URL(fileURLWithPath: "/nonexistent-tieba-fixture-1.png")),
+                         .image(URL(fileURLWithPath: "/nonexistent-tieba-fixture-2.png"))] : []),
+                commentCount: 0
             )
         }
 
@@ -355,6 +359,15 @@ enum UITestingFixture {
 
         func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage {
             guard matchesFixtureForumName(request.forumName) else { throw TiebaReadOnlyClientError.emptyContent }
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-reading-foundations") {
+                let responsePage = TiebaPageInfo(pageSize: 30, currentPage: request.page, totalCount: 2,
+                                                totalPage: 2, hasMore: request.page == 1, hasPrevious: request.page > 1)
+                let second = TiebaReadOnlyThread(id: 20_260_799, forumID: 1, forumName: forum.name,
+                                                 title: "第二页测试帖", summary: "", authorName: "本机用户",
+                                                 replyCount: 0, viewCount: 0, createdAt: nil, updatedAt: nil,
+                                                 isPinned: false, isGood: false)
+                return TiebaThreadPage(forum: forum, page: responsePage, threads: request.page == 1 ? [thread] : [thread, second])
+            }
             return TiebaThreadPage(forum: forum, page: page, threads: [thread])
         }
 

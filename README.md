@@ -91,7 +91,7 @@ Tieba.xcodeproj/                      # Xcode 工程
    open Tieba.xcodeproj
    ```
 
-2. 在 Xcode 中选择 `Tieba` Scheme 和可用的 iOS 27.0 模拟器或真机。
+2. 在 Xcode 中选择 `Tieba` Scheme 和已获授权的 iOS 27 真机。只有明确授权才使用模拟器。
 3. 在 Signing & Capabilities 中确认开发团队和 Bundle Identifier 配置。
 4. 点击 Run。
 
@@ -101,7 +101,7 @@ Tieba.xcodeproj/                      # Xcode 工程
 
 ```bash
 DEVICE_UDID="YOUR_DEVICE_UDID"
-DERIVED_DATA="/tmp/TiebaDerivedData"
+DERIVED_DATA="/Volumes/T7/DevSSD/DotDevelopment/CurrentDerivedData/Tieba"
 
 xcodebuild \
   -project Tieba.xcodeproj \
@@ -109,6 +109,7 @@ xcodebuild \
   -configuration Debug \
   -destination "id=${DEVICE_UDID}" \
   -derivedDataPath "${DERIVED_DATA}" \
+  -clonedSourcePackagesDirPath "${DERIVED_DATA}/SourcePackages" \
   -disableAutomaticPackageResolution \
   build
 
@@ -134,11 +135,16 @@ xcrun devicectl device process launch \
 
 ```bash
 DEVICE_UDID="YOUR_DEVICE_UDID"
-
+DERIVED_DATA="/Volumes/T7/DevSSD/DotDevelopment/CurrentDerivedData/Tieba"
+RESULTS="/Volumes/T7/DevSSD/DotDevelopment/CurrentTestResults/Tieba"
 xcodebuild \
   -project Tieba.xcodeproj \
   -scheme Tieba \
   -destination "id=${DEVICE_UDID}" \
+  -derivedDataPath "${DERIVED_DATA}" \
+  -clonedSourcePackagesDirPath "${DERIVED_DATA}/SourcePackages" \
+  -resultBundlePath "${RESULTS}/device-$(date +%Y%m%d-%H%M%S).xcresult" \
+  -disableAutomaticPackageResolution \
   test
 ```
 
@@ -179,3 +185,9 @@ Debug 构建支持本地 Fixture，不访问真实账户或生产网络数据。
 ## 许可证
 
 当前仓库未包含 `LICENSE` 文件，也未声明明确的开源许可证。使用、分发或二次开发前，请先确认项目维护者的授权范围。
+
+## 长期维护
+
+开发规则见 [AGENTS.md](AGENTS.md)，现状与验收优先级见 [路线图](doc/roadmap.md)，架构边界见 [架构](doc/architecture.md)，开发记录见 [变更记录](doc/changelog.md)。采用功能分支和 PR，真实接口/异常与本机数据安全优先。
+
+默认真机验证，不默认开启模拟器。统一复用 T7 的唯一项目 DerivedData、SourcePackages、测试报告目录；先检查磁盘空间，不足暂停，禁止为重试不断创建内置磁盘构建缓存或清理用户文件。

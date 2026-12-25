@@ -120,6 +120,20 @@ final class LocalProfileLibraryModel {
         store.saveBrowsingRecords(browsingRecords)
     }
 
+    func browsingRecords(matching query: String) -> [LocalBrowsingRecord] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return browsingRecords }
+        return browsingRecords.filter { record in
+            [record.snapshot.title, record.snapshot.forumName, record.snapshot.authorName, record.snapshot.summary]
+                .contains { $0.localizedStandardContains(term) }
+        }
+    }
+
+    func removeBrowsingRecords(ids: Set<Int64>) {
+        browsingRecords.removeAll { ids.contains($0.id) }
+        store.saveBrowsingRecords(browsingRecords)
+    }
+
     func clearBrowsingRecords() {
         browsingRecords = []
         store.saveBrowsingRecords([])
