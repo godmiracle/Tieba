@@ -249,11 +249,6 @@ private struct NativeThreadPostRow: View {
     let post: TiebaPost
     let canOpenComments: Bool
     let openComments: () -> Void
-    @State private var imageSelection: ThreadImageSelection?
-    private var galleryImages: [ThreadGalleryImage] {
-        post.fragments.compactMap(ThreadGalleryImage.from)
-    }
-
     private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
 
     var body: some View {
@@ -268,31 +263,7 @@ private struct NativeThreadPostRow: View {
                     .foregroundStyle(palette.tertiaryText)
             }
 
-            if !post.plainText.isEmpty {
-                Text(post.plainText)
-                    .font(.body)
-                    .foregroundStyle(palette.primaryText)
-                    .lineSpacing(6)
-                    .textSelection(.enabled)
-            }
-
-            ForEach(Array(galleryImages.enumerated()), id: \.offset) { index, media in
-                Button { imageSelection = ThreadImageSelection(index: index) } label: {
-                    ThreadBoundedImage(url: media.preview) { phase in
-                        switch phase {
-                        case .empty: ProgressView().tint(palette.accent)
-                        case .success(let image): image.resizable().scaledToFit()
-                        case .failure: Label("图片加载失败，点击重试", systemImage: "photo.badge.exclamationmark")
-                            .foregroundStyle(palette.secondaryText)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .clipShape(.rect(cornerRadius: 10))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("查看楼层图片 \(index + 1)")
-                .accessibilityIdentifier("thread-image-\(post.id)-\(index)")
-            }
+            ThreadOrderedContentView(fragments: post.fragments, identity: "thread", postID: post.id)
 
             if canOpenComments {
                 Button(action: openComments) {
@@ -315,15 +286,7 @@ private struct NativeThreadPostRow: View {
         .padding(.vertical, 12)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("native-thread-post-floor-\(post.floor)")
-        .fullScreenCover(item: $imageSelection) { item in
-            ThreadImageGallery(images: galleryImages, index: item.index)
-        }
     }
-}
-
-private struct ThreadImageSelection: Identifiable {
-    let index: Int
-    var id: Int { index }
 }
 
 /// Classify once, after SwiftUI's minimum drag distance, and keep that axis

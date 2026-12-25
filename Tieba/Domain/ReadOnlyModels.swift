@@ -182,6 +182,7 @@ enum TiebaContentFragment: Equatable, Sendable {
     case imageWithOriginal(preview: URL?, original: URL)
     case link(text: String, url: URL?)
     case emoji(String)
+    case video(URL?)
     case unknown
 }
 
@@ -232,5 +233,67 @@ nonisolated struct ThreadGalleryImage: Equatable, Sendable {
         guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
               url.port == nil || url.port == 443, let host = url.host?.lowercased() else { return false }
         return ["tiebapic.baidu.com", "imgsa.baidu.com", "imgsrc.baidu.com", "hiphotos.baidu.com"].contains(host)
+    }
+}
+
+
+/// Only a directly returned type-5 link from the verified CDN is playable.
+/// HTTPS upgrade uses the exact URL/path/query; no guessed video IDs or CDN paths.
+nonisolated enum ThreadVideoSource {
+    static func directURL(_ value: String) -> URL? {
+        guard var components = URLComponents(string: value),
+              let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              components.host?.lowercased() == "tb-video.bdstatic.com",
+              components.user == nil, components.password == nil,
+              components.port == nil || components.port == 443,
+              components.path.lowercased().hasSuffix(".mp4"),
+              components.fragment == nil else { return nil }
+        components.scheme = "https"
+        return components.url
+    }
+}
+
+/// Group adjacent text into one selectable paragraph, but retain the exact
+/// sequence and independent occurrence index of each image and video.
+nonisolated enum ThreadReadingBlock: Equatable, Sendable {
+    case text(String)
+    case image(Int)
+    case video(URL?)
+
+    static func build(_ fragments: [TiebaContentFragment]) -> [Self] {
+        var result: [Self] = []
+        var text = ""
+        var imageIndex = 0
+        func flush() {
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                result.append(.text(text))
+            }
+            text = ""
+        }
+        for fragment in fragments {
+            switch fragment {
+            case .text(let value), .link(let value, _):
+                text += value
+            case .emoji(let value):
+                let code = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if code.isEmpty || code.lowercased().hasPrefix("image_emoticon") {
+                    text += "[贴吧表情]"
+                } else {
+                    text += value
+                }
+            case .image, .imageWithOriginal:
+                guard ThreadGalleryImage.from(fragment) != nil else { continue }
+                flush()
+                result.append(.image(imageIndex))
+                imageIndex += 1
+            case .video(let url):
+                flush()
+                result.append(.video(url))
+            case .unknown:
+                continue
+            }
+        }
+        flush()
+        return result
     }
 }

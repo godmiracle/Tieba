@@ -77,3 +77,10 @@ TBD - created by archiving change add-anonymous-hot-feed. Update Purpose after a
 #### Scenario: 无法获取原图
 - **WHEN** 服务端未提供可信原图、下载失败或权限拒绝
 - **THEN** 不保存预览作为原图，说明可理解的错误；仍可保留图库浏览和显式关闭入口。
+
+### Requirement: 按源 fragment 顺序阅读与手动视频
+系统 SHALL 按服务器 fragment 顺序保留可读文字、表情文本、图片和明确视频。没有可靠表情资源或视频直链时提供明确文本回退，不猜测媒体地址或自动打开网页。
+
+#### Scenario: 用户打开已确认视频
+- **WHEN** 用户点击来源明确且可信的直接 mp4 视频
+- **THEN** 独立匿名验证后使用系统 AVKit，用户操作播放控件；无自动播放或重复播放器。后台暂停，退出释放，失败与超时可重试并返回原阅读位置，不读取账号凭据。
