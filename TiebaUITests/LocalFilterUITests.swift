@@ -42,6 +42,8 @@ final class LocalFilterUITests: XCTestCase {
         let add = app.buttons["local-filter-add-keyword"]
         XCTAssertTrue(add.waitForExistence(timeout: 5)); add.tap()
         XCTAssertTrue(app.buttons["local-filter-undo"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "Successful rule addition must dismiss the keyboard.")
+        XCTAssertTrue(app.tabBars.buttons["首页"].isHittable)
         app.tabBars.buttons["首页"].tap()
         XCTAssertTrue(sameName.waitForExistence(timeout: 5))
         XCTAssertFalse(first.isHittable)

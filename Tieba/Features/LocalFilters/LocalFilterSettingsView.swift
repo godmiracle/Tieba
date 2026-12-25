@@ -6,6 +6,8 @@ struct LocalFilterSettingsView: View {
     @Environment(\.localFilterStore) private var store
     @State private var keyword = ""
     @State private var forumName = ""
+    private enum Input: Hashable { case keyword, forum }
+    @FocusState private var focusedInput: Input?
 
     var body: some View {
         Form {
@@ -24,11 +26,12 @@ struct LocalFilterSettingsView: View {
 
             Section {
                 TextField("添加关键词", text: $keyword)
+                    .focused($focusedInput, equals: .keyword)
+                    .submitLabel(.done)
+                    .onSubmit(addKeyword)
                     .accessibilityIdentifier("local-filter-keyword-input")
                     .disabled(store.isReadOnly)
-                Button("添加关键词") {
-                    if store.addKeyword(keyword) { keyword = "" }
-                }
+                Button("添加关键词", action: addKeyword)
                 .disabled(!store.canAddKeyword(keyword))
                 .accessibilityIdentifier("local-filter-add-keyword")
                 rules(of: "关键词")
@@ -48,11 +51,12 @@ struct LocalFilterSettingsView: View {
 
             Section {
                 TextField("贴吧精确名称", text: $forumName)
+                    .focused($focusedInput, equals: .forum)
+                    .submitLabel(.done)
+                    .onSubmit(addForum)
                     .accessibilityIdentifier("local-filter-forum-input")
                     .disabled(store.isReadOnly)
-                Button("添加贴吧名称") {
-                    if store.addForumName(forumName) { forumName = "" }
-                }
+                Button("添加贴吧名称", action: addForum)
                 .disabled(!store.canAddForumName(forumName))
                 .accessibilityIdentifier("local-filter-add-forum")
                 rules(of: "贴吧")
@@ -71,6 +75,14 @@ struct LocalFilterSettingsView: View {
         .readingListAppearance(readingThemeStore.theme)
         .navigationTitle("本机屏蔽")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func addKeyword() {
+        if store.addKeyword(keyword) { keyword = ""; focusedInput = nil }
+    }
+
+    private func addForum() {
+        if store.addForumName(forumName) { forumName = ""; focusedInput = nil }
     }
 
     @ViewBuilder
