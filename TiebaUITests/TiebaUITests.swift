@@ -179,6 +179,32 @@ final class TiebaUITests: XCTestCase {
     }
 
     @MainActor
+    func testSearchKeepsSubmittedContextWhenDraftChangesAndClearResets() throws {
+        let app = launchFixtureApp()
+        let entry = app.descendants(matching: .any)["home-search-entry"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5)); entry.tap()
+        let picker = app.segmentedControls["search-kind"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5)); picker.buttons["帖子"].tap()
+        let forum = app.textFields["search-forum-name"]
+        let query = app.textFields["search-query"]
+        XCTAssertTrue(forum.waitForExistence(timeout: 5))
+        forum.tap(); forum.typeText("fixture")
+        query.tap(); query.typeText("first")
+        app.buttons["search-submit"].tap()
+        let result = app.descendants(matching: .any)["search-result-20260702"].firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        query.tap(); query.typeText(" draft")
+        let context = app.descendants(matching: .any)["search-submitted-context"].firstMatch
+        XCTAssertTrue(context.waitForExistence(timeout: 5))
+        XCTAssertTrue(context.label.contains("fixture吧 · first"))
+        XCTAssertTrue(result.exists, "Existing rows remain explicitly attributed to submitted search.")
+        app.buttons["search-clear-query"].tap()
+        XCTAssertFalse(result.exists)
+        XCTAssertFalse(context.exists)
+        XCTAssertFalse(app.buttons["search-submit"].isEnabled)
+    }
+
+    @MainActor
     func testSearchPostsOpensNativeThreadDetail() throws {
         let app = launchFixtureApp()
 
