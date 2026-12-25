@@ -4,6 +4,14 @@ import Testing
 
 @Suite
 struct TiebaReadingTimeTests {
+    @Test func defaultCalendarIsLocalGregorian() {
+        let calendar = TiebaReadingTime.localGregorianCalendar
+        #expect(calendar.identifier == .gregorian)
+        #expect(calendar.timeZone.identifier == TimeZone.autoupdatingCurrent.identifier)
+        let date = Date(timeIntervalSince1970: 1_735_689_600)
+        #expect(TiebaReadingTime.absolute(date) == TiebaReadingTime.absolute(date, calendar: calendar))
+    }
+
     private var calendar: Calendar {
         var c = Calendar(identifier: .gregorian)
         c.timeZone = TimeZone(identifier: "Asia/Shanghai")!
