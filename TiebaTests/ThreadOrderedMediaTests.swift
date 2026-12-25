@@ -1,6 +1,5 @@
 import Foundation
 import Testing
-import SwiftProtobuf
 @testable import Tieba
 
 @Suite
@@ -14,23 +13,27 @@ struct ThreadOrderedMediaTests {
             "https://tb-video.bdstatic.com:8443/path/video.mp4",
             "https://tieba.baidu.com/p/123"
         ]
-        var post = TBProtoPost()
-        post.id = 100
-        post.content = candidates.map {
-            var value = TBProtoPbContent()
-            value.type = 5
-            value.link = $0
-            return value
+        // Independent wire fixture: do not invoke the existing hand-written
+        // protobuf Message serializer (its default Equatable path recurses).
+        let videos = candidates.map { link in
+            ProtoWire.message(5, ProtoWire.concat(
+                ProtoWire.varint(1, 5),
+                ProtoWire.string(3, link)
+            ))
         }
-        var normalLink = TBProtoPbContent()
-        normalLink.type = 1
-        normalLink.link = candidates[0]
-        normalLink.text = "链接"
-        post.content.append(normalLink)
-        var envelope = TBProtoPbPageResIdl()
-        envelope.data.postList = [post]
-        let decoded = try TiebaReadOnlyResponseDecoder().decodePostPage(from: envelope.serializedData())
-        let fragments = decoded.posts[0].fragments
+        let normalLink = ProtoWire.message(5, ProtoWire.concat(
+            ProtoWire.varint(1, 1),
+            ProtoWire.string(2, "链接"),
+            ProtoWire.string(3, candidates[0])
+        ))
+        var post = ProtoWire.varint(1, 100)
+        for video in videos { post.append(video) }
+        post.append(normalLink)
+        let wire = ProtoWire.message(2, ProtoWire.message(6, post))
+        let decoded = try TiebaReadOnlyResponseDecoder().decodePostPage(from: wire)
+        let decodedPost = try #require(decoded.posts.first)
+        let fragments = decodedPost.fragments
+        try #require(fragments.count == 7)
         #expect(fragments.first == .video(URL(string: "https://tb-video.bdstatic.com/path/video.mp4?signature=fixture")))
         #expect(Array(fragments.dropFirst().dropLast()) == Array(repeating: .video(nil), count: 5))
         if case .link? = fragments.last { } else { Issue.record("普通文本链接不得成为视频") }
@@ -51,18 +54,20 @@ struct ThreadOrderedMediaTests {
     }
 
     @Test func emojiServerTextOrCodeFallback() throws {
-        var label = TBProtoPbContent()
-        label.type = 2
-        label.text = "哈哈"
-        var code = TBProtoPbContent()
-        code.type = 2
-        code.c = "image_emoticon99"
-        var envelope = TBProtoPbPageResIdl()
-        var post = TBProtoPost()
-        post.id = 100
-        post.content = [label, code]
-        envelope.data.postList = [post]
-        let decoded = try TiebaReadOnlyResponseDecoder().decodePostPage(from: envelope.serializedData())
-        #expect(ThreadReadingBlock.build(decoded.posts[0].fragments) == [.text("哈哈[贴吧表情]")])
+        let wire = ProtoWire.message(2, ProtoWire.message(6, ProtoWire.concat(
+            ProtoWire.varint(1, 100),
+            ProtoWire.message(5, ProtoWire.concat(
+                ProtoWire.varint(1, 2),
+                ProtoWire.string(2, "哈哈")
+            )),
+            ProtoWire.message(5, ProtoWire.concat(
+                ProtoWire.varint(1, 2),
+                ProtoWire.string(11, "image_emoticon99")
+            ))
+        )))
+        let decoded = try TiebaReadOnlyResponseDecoder().decodePostPage(from: wire)
+        let decodedPost = try #require(decoded.posts.first)
+        try #require(decodedPost.fragments.count == 2)
+        #expect(ThreadReadingBlock.build(decodedPost.fragments) == [.text("哈哈[贴吧表情]")])
     }
 }
