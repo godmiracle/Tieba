@@ -398,7 +398,12 @@ enum UITestingFixture {
             TiebaPost(
                 id: threadID * 10 + Int64(floor), threadID: threadID, floor: floor, authorID: Int64(floor),
                 authorName: "本机用户", createdAt: UITestingFixture.fixtureYesterday, fragments: [.text(text)] +
-                    (ProcessInfo.processInfo.arguments.contains("-ui-testing-ordered-media") ?
+                    (ProcessInfo.processInfo.arguments.contains("-ui-testing-rich-body") ?
+                        [.text("\n"), .link(text: "安全示例链接", url: URL(string: "https://example.invalid/fixture")),
+                         .text("\n"), .emojiWithCode(text: "滑稽测试", code: "image_emoticon25"),
+                         .text(" @未知用户 "), .emoji("image_emoticon1000"),
+                         .text(" "), .emojiWithCode(text: "真实回退文字", code: "image_emoticon2")] :
+                    ProcessInfo.processInfo.arguments.contains("-ui-testing-ordered-media") ?
                         [.text("视频前的内容"), .emoji("image_emoticon99"),
                          .video(URL(string: "https://tb-video.bdstatic.com/fixture.mp4")),
                          .text("视频后的内容"), .video(nil)] :

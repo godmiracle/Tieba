@@ -183,6 +183,7 @@ enum TiebaContentFragment: Equatable, Sendable {
     case imageWithOriginal(preview: URL?, original: URL)
     case link(text: String, url: URL?)
     case emoji(String)
+    case emojiWithCode(text: String, code: String)
     case video(URL?)
     case unknown
 }
@@ -254,34 +255,94 @@ nonisolated enum ThreadVideoSource {
     }
 }
 
-/// Group adjacent text into one selectable paragraph, but retain the exact
-/// sequence and independent occurrence index of each image and video.
+/// Only exact, individually observed official PNG asset identifiers are
+/// eligible; do not extrapolate the suffix range or map a name by resemblance.
+nonisolated enum ThreadEmojiAsset {
+    static let verifiedCodes: Set<String> = ["image_emoticon1", "image_emoticon2",
+                                               "image_emoticon25", "image_emoticon99"]
+
+    static func url(for code: String) -> URL? {
+        guard verifiedCodes.contains(code) else { return nil }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "tb2.bdstatic.com"
+        components.path = "/tb/editor/images/client/\(code).png"
+        return components.url
+    }
+
+    static func fallback(_ value: String) -> String {
+        value.isEmpty ? "[贴吧表情]" : value
+    }
+}
+
+/// The actual URL is kept; scheme/authority validation must never convert a
+/// malformed link into a different destination. Only exact official HTTP
+/// Tieba links may be upgraded to HTTPS.
+nonisolated enum ThreadRichLinkPolicy {
+    static func safeURL(_ raw: String) -> URL? {
+        guard !raw.isEmpty, raw.utf8.count <= 4096,
+              !raw.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 || $0.value == 92 }),
+              var parts = URLComponents(string: raw),
+              let host = parts.host?.lowercased(), !host.isEmpty,
+              parts.user == nil, parts.password == nil,
+              parts.port == nil || parts.port == 443 else { return nil }
+        let scheme = parts.scheme?.lowercased()
+        if scheme == "http" && host == "tieba.baidu.com" && parts.port == nil {
+            parts.scheme = "https"
+        } else if scheme != "https" {
+            return nil
+        }
+        guard let url = parts.url, url.host?.lowercased() == host else { return nil }
+        return url
+    }
+}
+
+nonisolated enum ThreadInlineRun: Equatable, Sendable {
+    case text(String)
+    case link(text: String, url: URL)
+    case emoji(code: String, fallback: String)
+}
+
+/// Preserve selectable inline order while keeping independent media occurrence
+/// indices. Plain paragraphs keep their existing simple Text representation.
 nonisolated enum ThreadReadingBlock: Equatable, Sendable {
     case text(String)
+    case richText([ThreadInlineRun])
     case image(Int)
     case video(URL?)
 
     static func build(_ fragments: [TiebaContentFragment]) -> [Self] {
         var result: [Self] = []
-        var text = ""
+        var runs: [ThreadInlineRun] = []
         var imageIndex = 0
+        func appendText(_ value: String) {
+            guard !value.isEmpty else { return }
+            if case let .text(previous)? = runs.last {
+                runs[runs.count - 1] = .text(previous + value)
+            } else { runs.append(.text(value)) }
+        }
+        func appendEmoji(_ code: String, fallback: String) {
+            if ThreadEmojiAsset.url(for: code) != nil {
+                runs.append(.emoji(code: code, fallback: ThreadEmojiAsset.fallback(fallback)))
+            } else { appendText(ThreadEmojiAsset.fallback(fallback)) }
+        }
         func flush() {
-            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                result.append(.text(text))
-            }
-            text = ""
+            if runs.count == 1, case let .text(text) = runs[0] {
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    result.append(.text(text))
+                }
+            } else if !runs.isEmpty { result.append(.richText(runs)) }
+            runs = []
         }
         for fragment in fragments {
             switch fragment {
-            case .text(let value), .link(let value, _):
-                text += value
-            case .emoji(let value):
-                let code = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                if code.isEmpty || code.lowercased().hasPrefix("image_emoticon") {
-                    text += "[贴吧表情]"
-                } else {
-                    text += value
-                }
+            case .text(let value): appendText(value)
+            case .link(let text, let url):
+                if let url, let validated = ThreadRichLinkPolicy.safeURL(url.absoluteString) {
+                    runs.append(.link(text: text.isEmpty ? validated.absoluteString : text, url: validated))
+                } else { appendText(text) }
+            case .emoji(let value): appendEmoji(value, fallback: value)
+            case .emojiWithCode(let text, let code): appendEmoji(code, fallback: text.isEmpty ? code : text)
             case .image, .imageWithOriginal:
                 guard ThreadGalleryImage.from(fragment) != nil else { continue }
                 flush()
