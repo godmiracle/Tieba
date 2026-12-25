@@ -53,6 +53,18 @@ final class NativeThreadDetailModel {
         posts.first?.id
     }
 
+    /// A sheet owns its own request state; the thread list never prefetches children.
+    func canOpenComments(for post: TiebaPost) -> Bool {
+        threadSummary.id > 0 && post.id > 0 && post.commentCount > 0
+            && (post.threadID == 0 || post.threadID == threadSummary.id)
+    }
+
+    func commentsModel(for post: TiebaPost) -> NativeThreadCommentsModel? {
+        guard canOpenComments(for: post) else { return nil }
+        return NativeThreadCommentsModel(threadID: threadSummary.id, postID: post.id,
+                                         floor: post.floor, service: service)
+    }
+
     func consumeSuccessfulVisit() -> ThreadSummary? {
         guard !hasRecordedSuccessfulVisit, (state == .loaded || state == .empty) else { return nil }
         hasRecordedSuccessfulVisit = true
