@@ -13,3 +13,7 @@
 - 主楼、回帖和楼中楼复用既有 ThreadOrderedContentView。相邻文本、链接与真实代码语义仍同一可选 native Text 段落，图片/视频原出现位置不变。内联官方 PNG 用专用匿名 ephemeral、禁止重定向/账号 Cookie、128KiB 单图上限、512px 源尺寸及48px 缩略限制；最多四个已证 key、并发同键合并与短失败冷却。VoiceOver 使用原文回退。无大依赖或持久资源下载。
 - 新增合成 wire fixtures 验证链接、明确提及文本、真实表情文字/已知代码/未知回退、恶意URL、原图片与视频排列；新增实际 Mock UI 验证原位内联、链接确认/取消，无外部打开。原媒体 UI 中通用占位变为真正原始 token，保留所有顺序、失败、重试、返回断言。
 - 本轮独立提交未编译/设备测试（等待整合串行真机，按用户规范未启动模拟器）。实际 UI 可点击、真实 CDN body、原生贴吧/用户 route 等尚待验证。
+
+## Stage 1 整合真机结果
+
+2026-12-26，精确树 `dafab5ba48e329fdb5b17a09da15ab267decec50`：iPhone 15 Pro 186/186 单测，9/9 Mock UI；`testRichBodyPreservesFallbackMentionAndConfirmsLinkWithoutOpening` 14.136s 通过，确认链接、取消及原文字/未知提及均保留；旧媒体顺序/失败重试通过。真实服务器对应 token 与专属路由仍未证，不声称已经实现原生用户/贴吧跳转或真实线上表情显示。
