@@ -4,6 +4,7 @@ import Observation
 @MainActor
 struct ForumThreadsView: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
+    @Environment(\.localFilterStore) private var localFilterStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private enum ForumTab: Hashable { case latest, featured }
     let forum: TiebaRecommendedForum
@@ -58,6 +59,7 @@ struct ForumThreadsView: View {
             .tabViewStyle(.page(indexDisplayMode: .never))
             .accessibilityIdentifier("forum-category-pages")
         }
+            .safeAreaInset(edge: .top, spacing: 0) { LocalFilterFeedback() }
             .background(theme.palette.pageBackground.ignoresSafeArea())
             .navigationTitle(forum.name + "吧")
             .accessibilityElement(children: .contain)
@@ -180,8 +182,12 @@ struct ForumThreadsView: View {
                 Button("刷新") { Task { await model.reload(for: category) } }
             }
         default:
+            let visible = localFilterStore.visibleThreads(listing.threads)
             List {
-                ForEach(listing.threads) { thread in
+                if visible.count < listing.threads.count {
+                    LocalFilteredRowsNotice(hiddenCount: listing.threads.count - visible.count, allHidden: visible.isEmpty)
+                }
+                ForEach(visible) { thread in
                     NavigationLink {
                         NativeThreadDetailView(
                             thread: thread,
@@ -195,6 +201,7 @@ struct ForumThreadsView: View {
                         ForumThreadRow(thread: thread)
                     }
                     .accessibilityIdentifier("forum-thread-row-\(thread.id)")
+                    .contextMenu { LocalFilterThreadMenu(thread: thread, origin: .forum) }
                 }
                 if listing.isLoadingMore || listing.isRefreshing {
                     ProgressView().accessibilityLabel(listing.isLoadingMore ? "加载更多帖子" : "正在刷新")
@@ -382,7 +389,8 @@ final class ForumThreadsModel {
         ThreadSummary(
             id: thread.id, forumName: thread.forumName.isEmpty ? forumName : thread.forumName,
             forumID: thread.forumID, title: thread.title, summary: thread.summary,
-            authorName: thread.authorName, avatarURL: nil, replyCount: thread.replyCount,
+            authorName: thread.authorName, authorID: thread.authorID,
+            avatarURL: nil, replyCount: thread.replyCount,
             agreeCount: 0, createdAt: thread.updatedAt ?? thread.createdAt ?? .now
         )
     }

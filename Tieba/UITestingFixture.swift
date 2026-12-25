@@ -39,7 +39,8 @@ enum UITestingFixture {
             library: library,
             detailService: detailService,
             accountLogin: accountLogin,
-            accountService: accountService
+            accountService: accountService,
+            localFilterStore: LocalFilterStore(defaults: nil)
         )
     }
 
@@ -265,6 +266,23 @@ enum UITestingFixture {
         func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage { throw TiebaReadOnlyClientError.emptyContent }
         func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] { [] }
         func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage {
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-local-filters") {
+                let rows = [
+                    ThreadSummary(id: 20_269_401, forumName: "过滤测试吧", forumID: 91,
+                        title: "blockme 合成帖", summary: "", authorName: "同名作者", authorID: 101,
+                        avatarURL: nil, replyCount: 0, agreeCount: 0, createdAt: .now),
+                    ThreadSummary(id: 20_269_402, forumName: "保留测试吧", forumID: 92,
+                        title: "同名不同身份", summary: "", authorName: "同名作者", authorID: 202,
+                        avatarURL: nil, replyCount: 0, agreeCount: 0, createdAt: .now),
+                    ThreadSummary(id: 20_269_403, forumName: "其他测试吧", forumID: 93,
+                        title: "同一身份另一帖", summary: "", authorName: "新昵称", authorID: 101,
+                        avatarURL: nil, replyCount: 0, agreeCount: 0, createdAt: .now),
+                    ThreadSummary(id: 20_269_404, forumName: "其他测试吧", forumID: 93,
+                        title: "身份未知保留帖", summary: "", authorName: "同名作者",
+                        avatarURL: nil, replyCount: 0, agreeCount: 0, createdAt: .now)
+                ]
+                return .init(page: request.page, threads: request.page == 1 ? rows : [], hasMore: false)
+            }
             if request.page == 1,
                failsFirstInitialRequest,
                await state.consumeFirstInitialFailure() {
@@ -378,6 +396,15 @@ enum UITestingFixture {
 
         func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage {
             guard matchesFixtureForumName(request.forumName) else { throw TiebaReadOnlyClientError.emptyContent }
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-local-filters") {
+                let responsePage = TiebaPageInfo(pageSize: 30, currentPage: request.page, totalCount: 2,
+                    totalPage: 2, hasMore: request.page == 1, hasPrevious: request.page > 1)
+                let thread = TiebaReadOnlyThread(id: 20_269_500 + Int64(request.page), forumID: 1, forumName: forum.name,
+                    title: "本机过滤续页测试 \(request.page)", summary: "", authorName: "吧内作者",
+                    replyCount: 0, viewCount: 0, createdAt: nil, updatedAt: nil, isPinned: false,
+                    isGood: request.category == .featured, authorID: 303)
+                return .init(forum: forum, page: responsePage, threads: [thread])
+            }
             if ProcessInfo.processInfo.arguments.contains("-ui-testing-forum-sorting") {
                 let base: Int64 = switch request.category {
                 case .latestReply: 20_261_100

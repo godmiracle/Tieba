@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 struct ProfileLibraryView: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
+    @Environment(\.localFilterStore) private var localFilterStore
     @Bindable var library: LocalProfileLibraryModel
     private let detailService: any TiebaReadOnlyServing
     private let loginModel: AccountLoginModel
@@ -74,6 +75,14 @@ struct ProfileLibraryView: View {
                 }
 
                 Section("阅读设置") {
+                    NavigationLink {
+                        LocalFilterSettingsView()
+                    } label: {
+                        ProfileLibraryEntryRow(title: "本机屏蔽", systemImage: "eye.slash",
+                            count: localFilterStore.rules.count, description: "关键词、用户和贴吧")
+                    }
+                    .accessibilityIdentifier("profile-local-filters-entry")
+
                     Picker("阅读主题", selection: themeSelection) {
                         ForEach(ReadingTheme.allCases) { theme in
                             Label(theme.title, systemImage: theme.systemImage)

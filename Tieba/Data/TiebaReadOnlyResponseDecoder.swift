@@ -119,6 +119,15 @@ private extension TBProtoSimpleForum {
     }
 }
 
+/// Two explicit IDs for the same public author must agree when both exist.
+/// Never infer account identity from a display name, avatar or thread ID.
+private func confirmedPublicAuthorIdentity(row: Int64?, embedded: Int64?) -> Int64? {
+    let row = row.flatMap { $0 > 0 ? $0 : nil }
+    let embedded = embedded.flatMap { $0 > 0 ? $0 : nil }
+    if let row, let embedded, row != embedded { return nil }
+    return row ?? embedded
+}
+
 private extension TBProtoThreadInfo {
     var domainModel: TiebaReadOnlyThread {
         TiebaReadOnlyThread(
@@ -133,7 +142,8 @@ private extension TBProtoThreadInfo {
             createdAt: createTime > 0 ? Date(timeIntervalSince1970: TimeInterval(createTime)) : nil,
             updatedAt: lastTimeInt > 0 ? Date(timeIntervalSince1970: TimeInterval(lastTimeInt)) : nil,
             isPinned: isTop != 0,
-            isGood: isGood != 0
+            isGood: isGood != 0,
+            authorID: confirmedPublicAuthorIdentity(row: authorID, embedded: author.id)
         )
     }
 }
@@ -1258,15 +1268,22 @@ private extension ThreadSummary {
         guard !title.isEmpty || !content.isEmpty else { return nil }
         // ThreadInfo.author is field 18 and User.name_show/name are fields
         // 4/3.  Keep field 8 as a compatibility fallback for older fixtures.
-        let author = (fields.firstBytes(for: 18) ?? fields.firstBytes(for: 8))
-            .flatMap { try? ProtoField.readAll(from: $0) }
+        let confirmedAuthor = fields.firstBytes(for: 18).flatMap { try? ProtoField.readAll(from: $0) }
+        let author = confirmedAuthor ?? fields.firstBytes(for: 8).flatMap { try? ProtoField.readAll(from: $0) }
         let authorName = author?.firstBytes(for: 4).flatMap { String(data: $0, encoding: .utf8) }
             ?? author?.firstBytes(for: 3).flatMap { String(data: $0, encoding: .utf8) } ?? ""
         self.init(id: Int64(rawID),
                   forumName: fields.firstBytes(for: 28).flatMap { String(data: $0, encoding: .utf8) } ?? "",
+                  forumID: fields.firstVarint(for: 27).flatMap { Int64(exactly: $0) }.flatMap { $0 > 0 ? $0 : nil },
                   title: title.isEmpty ? content : title,
                   summary: title.isEmpty ? "" : content,
                   authorName: authorName,
+                  authorID: confirmedPublicAuthorIdentity(
+                    row: fields.firstVarint(for: 56).flatMap { Int64(exactly: $0) },
+                    // Only the confirmed ThreadInfo.author field 18 supplies identity;
+                    // older fallback field 8 is not evidence of account identity.
+                    embedded: confirmedAuthor?.firstVarint(for: 1).flatMap { Int64(exactly: $0) }
+                  ),
                   avatarURL: nil,
                   replyCount: Int(fields.firstVarint(for: 4) ?? 0),
                   agreeCount: Int(fields.firstVarint(for: 124) ?? 0),

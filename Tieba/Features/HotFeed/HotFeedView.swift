@@ -4,6 +4,7 @@ import UIKit
 @MainActor
 struct HotFeedView: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
+    @Environment(\.localFilterStore) private var localFilterStore
     @State private var model: HotFeedModel
     @State private var recommendedPostFeed: RecommendedPostFeedModel
     @State private var source: HomeSource = .recommendation
@@ -23,6 +24,8 @@ struct HotFeedView: View {
     private let accountGeneration: Int?
 
     private var theme: ReadingTheme { readingThemeStore.theme }
+    private var visibleRecommendedThreads: [ThreadSummary] { localFilterStore.visibleThreads(recommendedPostFeed.threads) }
+    private var visibleHotThreads: [ThreadSummary] { localFilterStore.visibleThreads(model.threads) }
 
     init(
         model: HotFeedModel,
@@ -125,6 +128,7 @@ struct HotFeedView: View {
                     selectSource(next)
                 })
             }
+            .safeAreaInset(edge: .top, spacing: 0) { LocalFilterFeedback() }
             .background(theme.palette.pageBackground)
             .navigationTitle("首页")
             .navigationBarTitleDisplayMode(.inline)
@@ -224,14 +228,22 @@ struct HotFeedView: View {
             ContentUnavailableView("暂无推荐帖子", systemImage: "text.page.badge.magnifyingglass", description: Text("稍后再试。"))
                 .accessibilityIdentifier("recommended-posts-empty")
         default:
+            let visible = visibleRecommendedThreads
             ScrollViewReader { proxy in
                 ZStack(alignment: .bottomTrailing) {
                     List {
                         Section("推荐帖子") {
-                            ForEach(recommendedPostFeed.threads) { thread in
+                            if visible.count < recommendedPostFeed.threads.count {
+                                LocalFilteredRowsNotice(hiddenCount: recommendedPostFeed.threads.count - visible.count,
+                                                        allHidden: visible.isEmpty)
+                            }
+                            ForEach(visible) { thread in
                                 NavigationLink(value: thread) { ThreadRow(thread: thread) }
                                     .id(thread.id)
                                     .accessibilityIdentifier("recommended-thread-row-\(thread.id)")
+                                    .contextMenu {
+                                        LocalFilterThreadMenu(thread: thread, origin: .recommendation)
+                                    }
                             }
                         }
                         if recommendedPostFeed.hasMore {
@@ -266,12 +278,12 @@ struct HotFeedView: View {
                     } action: { _, scrollState in
                         isShowingRecommendationScrollToTop = scrollState.showScrollToTop
                         guard source == .recommendation, isHomeSelected, navigationAtRoot,
-                              scrollState.hasScrolled, scrollState.nearBottom else { return }
+                              !visible.isEmpty, scrollState.hasScrolled, scrollState.nearBottom else { return }
                         Task { await recommendedPostFeed.loadMore() }
                     }
 
                     if isShowingRecommendationScrollToTop,
-                       let firstThreadID = recommendedPostFeed.threads.first?.id {
+                       let firstThreadID = visible.first?.id {
                         Button {
                             withAnimation(.easeInOut(duration: 0.35)) {
                                 proxy.scrollTo(firstThreadID, anchor: .top)
@@ -299,7 +311,7 @@ struct HotFeedView: View {
                 }
                 .animation(.easeInOut(duration: 0.2), value: isShowingRecommendationScrollToTop)
                 .onChange(of: recommendationTopRevision) { _, _ in
-                    guard source == .recommendation, let firstID = recommendedPostFeed.threads.first?.id else { return }
+                    guard source == .recommendation, let firstID = visible.first?.id else { return }
                     withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(firstID, anchor: .top) }
                 }
             }
@@ -307,7 +319,8 @@ struct HotFeedView: View {
     }
 
     private var feedList: some View {
-        ScrollViewReader { proxy in
+        let visible = visibleHotThreads
+        return ScrollViewReader { proxy in
             List {
                 if !model.topics.isEmpty {
                     Section {
@@ -324,12 +337,17 @@ struct HotFeedView: View {
                 }
 
                 Section {
-                    ForEach(model.threads) { thread in
+                    if visible.count < model.threads.count {
+                        LocalFilteredRowsNotice(hiddenCount: model.threads.count - visible.count,
+                                                allHidden: visible.isEmpty)
+                    }
+                    ForEach(visible) { thread in
                         NavigationLink(value: thread) {
                             ThreadRow(thread: thread)
                         }
                         .id(thread.id)
                         .accessibilityIdentifier("thread-row-\(thread.id)")
+                        .contextMenu { LocalFilterThreadMenu(thread: thread, origin: .hot) }
                     }
                 } header: {
                     if let topic = model.selectedTopic {
@@ -345,7 +363,7 @@ struct HotFeedView: View {
                 guard source == .hot else { return }
                 withAnimation(.easeInOut(duration: 0.3)) {
                     if !model.topics.isEmpty { proxy.scrollTo("home-hot-topic-top", anchor: .top) }
-                    else if let firstID = model.threads.first?.id { proxy.scrollTo(firstID, anchor: .top) }
+                    else if let firstID = visible.first?.id { proxy.scrollTo(firstID, anchor: .top) }
                 }
             }
         }

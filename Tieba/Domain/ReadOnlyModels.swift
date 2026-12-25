@@ -131,6 +131,7 @@ struct TiebaReadOnlyThread: Identifiable, Equatable, Sendable {
     let updatedAt: Date?
     let isPinned: Bool
     let isGood: Bool
+    var authorID: Int64? = nil
 }
 
 struct TiebaPostPage: Equatable, Sendable {
