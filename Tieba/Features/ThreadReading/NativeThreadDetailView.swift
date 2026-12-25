@@ -15,6 +15,14 @@ struct NativeThreadDetailView: View {
     @State private var favoriteError: String?
     @State private var isShowingScrollToTop = false
     @State private var selectedComments: NativeThreadCommentsModel?
+    @State private var resumeRevision = 0
+    @State private var handledResumeRevision = 0
+    @State private var resumeScrollTarget: ReadingScrollTarget?
+
+    private struct ReadingScrollTarget: Equatable {
+        let postID: Int64
+        let revision: Int
+    }
 
     private var theme: ReadingTheme { readingThemeStore.theme }
 
@@ -26,7 +34,8 @@ struct NativeThreadDetailView: View {
         favoritesModel: AuthenticatedFavoritesModel? = nil,
         accountGeneration: Int? = nil
     ) {
-        _model = State(initialValue: NativeThreadDetailModel(thread: thread, service: service))
+        _model = State(initialValue: NativeThreadDetailModel(thread: thread, service: service,
+                                                            positionStore: .appStore()))
         self.library = library
         self.loginModel = loginModel
         self.favoritesModel = favoritesModel
@@ -84,6 +93,25 @@ struct NativeThreadDetailView: View {
         .preferredColorScheme(theme.preferredColorScheme)
         .tint(theme.palette.accent)
         .toolbar {
+            if let position = model.readingPosition {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu("阅读位置", systemImage: "clock.arrow.circlepath") {
+                        Button("继续上次阅读 · 第\(position.floor)楼", systemImage: "arrow.right") {
+                            resumeRevision += 1
+                        }
+                        .accessibilityIdentifier("thread-resume-position")
+                        Button(role: .destructive) {
+                            model.clearReadingPosition()
+                        } label: {
+                            Label("清除本机阅读位置", systemImage: "pin.slash")
+                        }
+                        .accessibilityIdentifier("thread-clear-reading-position")
+                    }
+                    .disabled(model.state != .loaded || model.isRestoringReadingPosition)
+                    .accessibilityIdentifier("thread-reading-position-menu")
+                    .accessibilityLabel("阅读位置，第\(position.floor)楼")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 if let favoritesModel, let accountGeneration {
                     let isFavorite = favoritesModel.isFavorite(model.summary)
@@ -129,6 +157,14 @@ struct NativeThreadDetailView: View {
             }
             recordSuccessfulVisitIfNeeded()
         }
+        .task(id: resumeRevision) {
+            guard resumeRevision > handledResumeRevision else { return }
+            let revision = resumeRevision
+            handledResumeRevision = revision
+            if let target = await model.restoreReadingPosition(), !Task.isCancelled {
+                resumeScrollTarget = .init(postID: target, revision: revision)
+            }
+        }
         .sheet(item: $selectedComments) { comments in
             NativeThreadCommentsView(model: comments)
         }
@@ -153,6 +189,13 @@ struct NativeThreadDetailView: View {
         ScrollViewReader { proxy in
             ZStack(alignment: .bottomTrailing) {
                 List {
+                    if model.startsAfterFirstPage {
+                        Button("已定位上次页 · 返回帖子首页", systemImage: "arrow.up.to.line") {
+                            Task { await model.reload() }
+                        }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("thread-resume-back-to-first-page")
+                    }
                     if let thread = model.thread, !thread.summary.isEmpty {
                         Section {
                             Text(thread.summary)
@@ -167,7 +210,9 @@ struct NativeThreadDetailView: View {
                         ForEach(model.posts) { post in
                             NativeThreadPostRow(post: post, canOpenComments: model.canOpenComments(for: post), openComments: {
                                 selectedComments = model.commentsModel(for: post)
-                            })
+                            }, isReadingMarked: model.readingPosition?.postID == post.id,
+                               readingMark: model.canMarkReadingPosition(post) && !model.isRestoringReadingPosition
+                                ? { model.markReadingPosition(post) } : nil)
                                 .id(post.id)
                         }
 
@@ -183,11 +228,35 @@ struct NativeThreadDetailView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
                             .accessibilityIdentifier("native-thread-load-more-retry")
+                        } else if model.startsAfterFirstPage && model.hasMore {
+                            Button("加载更多楼层") { Task { await model.loadMore() } }
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .accessibilityIdentifier("thread-resumed-load-more")
                         }
                     }
                 }
                 .listStyle(.plain)
                 .readingListAppearance(theme)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if model.isRestoringReadingPosition {
+                        ProgressView()
+                            .accessibilityLabel("正在定位上次阅读位置")
+                            .frame(maxWidth: .infinity)
+                            .padding(8)
+                            .background(theme.palette.pageBackground)
+                    } else if let message = model.readingPositionError {
+                        Text(message)
+                            .font(.footnote)
+                            .foregroundStyle(theme.palette.secondaryText)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                            .background(theme.palette.pageBackground)
+                            .accessibilityIdentifier("thread-reading-position-error")
+                    }
+                }
+                .onChange(of: resumeScrollTarget) { _, target in
+                    if let target { proxy.scrollTo(target.postID, anchor: .top) }
+                }
                 .onScrollGeometryChange(for: ThreadDetailScrollState.self) { geometry in
                     let contentOffset = geometry.contentOffset.y + geometry.contentInsets.top
                     let visibleBottom = geometry.contentOffset.y + geometry.containerSize.height
@@ -200,7 +269,7 @@ struct NativeThreadDetailView: View {
                     )
                 } action: { _, scrollState in
                     isShowingScrollToTop = scrollState.showScrollToTop
-                    guard scrollState.hasScrolled, scrollState.nearBottom else { return }
+                    guard !model.startsAfterFirstPage, scrollState.hasScrolled, scrollState.nearBottom else { return }
                     Task { await model.loadMore() }
                 }
                 .accessibilityElement(children: .contain)
@@ -249,6 +318,9 @@ private struct NativeThreadPostRow: View {
     let post: TiebaPost
     let canOpenComments: Bool
     let openComments: () -> Void
+    let isReadingMarked: Bool
+    let readingMark: (() -> Void)?
+
     private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
 
     var body: some View {
@@ -261,6 +333,18 @@ private struct NativeThreadPostRow: View {
                 Text("\(post.floor) 楼")
                     .font(.caption)
                     .foregroundStyle(palette.tertiaryText)
+                if let readingMark {
+                    Button(action: readingMark) {
+                        Image(systemName: isReadingMarked ? "pin.fill" : "pin")
+                            .font(.caption)
+                            .foregroundStyle(isReadingMarked ? palette.accent : palette.secondaryText)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isReadingMarked ? "第\(post.floor)楼已标记为阅读位置" : "标记第\(post.floor)楼为阅读位置")
+                    .accessibilityIdentifier("thread-mark-reading-\(post.floor)")
+                }
             }
 
             ThreadOrderedContentView(fragments: post.fragments, identity: "thread", postID: post.id)
