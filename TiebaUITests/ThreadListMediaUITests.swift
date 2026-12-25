@@ -24,6 +24,15 @@ final class ThreadListMediaUITests: XCTestCase {
     }
 
     @MainActor
+    func testHotDirectGalleryAndVideoThenTextOpensDetail() throws {
+        let app = launchMediaFixture()
+        let source = app.segmentedControls["home-content-source"]
+        XCTAssertTrue(source.waitForExistence(timeout: 8))
+        source.buttons["热榜"].tap()
+        try verifyMedia(app, threadID: 20_269_802, rowPrefix: "thread-row", hasOriginal: false)
+    }
+
+    @MainActor
     private func launchMediaFixture() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -33,7 +42,7 @@ final class ThreadListMediaUITests: XCTestCase {
     }
 
     @MainActor
-    private func verifyMedia(_ app: XCUIApplication, threadID: Int, rowPrefix: String) throws {
+    private func verifyMedia(_ app: XCUIApplication, threadID: Int, rowPrefix: String, hasOriginal: Bool = true) throws {
         let first = app.buttons["list-media-image-\(threadID)-0"]
         let second = app.buttons["list-media-image-\(threadID)-1"]
         let video = app.buttons["list-media-video-\(threadID)"]
@@ -48,6 +57,16 @@ final class ThreadListMediaUITests: XCTestCase {
         XCTAssertTrue(gallery.waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["thread-gallery-index"].label, "2 / 4")
         XCTAssertFalse(reader.exists, "Image taps must not open thread detail")
+        if !hasOriginal {
+            app.buttons["thread-gallery-original-menu"].tap()
+            let absent = app.buttons["当前图片没有可确认的原图"]
+            XCTAssertTrue(absent.waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["保存当前原图"].exists)
+            absent.tap()
+            let confirmation = app.alerts.buttons["好"]
+            XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+            confirmation.tap()
+        }
         gallery.tap()
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         XCTAssertFalse(reader.exists)

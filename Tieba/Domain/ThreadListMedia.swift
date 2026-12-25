@@ -38,7 +38,7 @@ nonisolated struct ThreadListMedia: Hashable, Sendable {
     /// Maximum three independently tappable media tiles. The gallery itself
     /// retains all returned images, in their actual image-list order.
     var visibleImageIndices: [Int] {
-        Array(images.indices.filter { images[$0].thumbnail != nil }.prefix(video == nil ? 3 : 2))
+        Array(images.indices.lazy.filter { images[$0].thumbnail != nil }.prefix(video == nil ? 3 : 2))
     }
 
     var hasVisibleMedia: Bool { video != nil || !visibleImageIndices.isEmpty }

@@ -614,20 +614,32 @@ enum ThreadImagePhase {
 
 struct ThreadBoundedImage<Content: View>: View {
     let url: URL
+    var useInlinePreview = false
     @ViewBuilder let content: (ThreadImagePhase) -> Content
     @State private var timedOut = false
+    @State private var useLegacyForAnimation = false
 
     var body: some View {
-        #if DEBUG
-        if let fixture = Self.fixture(url) { content(.success(Image(uiImage: fixture))) }
-        else { networkContent }
-        #else
-        networkContent
-        #endif
+        Group {
+            #if DEBUG
+            if let fixture = Self.fixture(url) { content(.success(Image(uiImage: fixture))) }
+            else { networkContent }
+            #else
+            networkContent
+            #endif
+        }
+        .onChange(of: url) { _, _ in
+            timedOut = false
+            useLegacyForAnimation = false
+        }
     }
 
     @ViewBuilder private var networkContent: some View {
-        if timedOut || url.scheme?.lowercased() != "https" ||
+        if useInlinePreview, !useLegacyForAnimation,
+           !["gif", "apng", "webp"].contains(url.pathExtension.lowercased()),
+           ThreadListMedia.safeImageURL(url.absoluteString) == url {
+            ThreadInlineImagePreview(url: url, onAnimated: { useLegacyForAnimation = true }, content: content)
+        } else if timedOut || url.scheme?.lowercased() != "https" ||
             url.host?.isEmpty != false || url.user != nil || url.password != nil {
             content(.failure)
         } else {
@@ -665,4 +677,42 @@ struct ThreadBoundedImage<Content: View>: View {
     }
     #endif
 
+}
+
+
+/// Trusted inline CDN images share an explicitly bounded preview cache. The
+/// default gallery path retains its original zoom/display fidelity.
+private struct ThreadInlineImagePreview<Content: View>: View {
+    let url: URL
+    let onAnimated: () -> Void
+    @ViewBuilder let content: (ThreadImagePhase) -> Content
+    @State private var raster: CGImage?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let raster { content(.success(Image(decorative: raster, scale: 1))) }
+            else if failed { content(.failure) }
+            else { content(.empty) }
+        }
+        .task(id: url) {
+            raster = nil
+            failed = false
+            do {
+                let value = try await ListMediaThumbnailLoader.inline.image(for: url)
+                guard !Task.isCancelled else { return }
+                raster = value
+            } catch ThreadPreviewImageFailure.animatedImage {
+                guard !Task.isCancelled else { return }
+                onAnimated()
+            } catch {
+                guard !Task.isCancelled else { return }
+                failed = true
+            }
+        }
+        .onDisappear {
+            raster = nil
+            failed = false
+        }
+    }
 }

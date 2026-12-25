@@ -558,7 +558,19 @@ enum UITestingFixture {
         )
 
         func fetchTopics() async throws -> [HotTopic] { [topic] }
-        func fetchThreads(topic: HotTopic, page: Int) async throws -> [ThreadSummary] { [thread] }
+        func fetchThreads(topic: HotTopic, page: Int) async throws -> [ThreadSummary] {
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-list-media") {
+                let fixture = UITestingFixture.listMediaFixture()
+                // The real hot JSON contract never confirmed an original.
+                let media = ThreadListMedia(images: fixture.images.map {
+                    .init(thumbnail: $0.thumbnail, galleryPreview: $0.galleryPreview, original: nil)
+                }, video: fixture.video)
+                return [ThreadSummary(id: 20_269_802, forumName: "热榜测试吧", title: "热榜媒体测试帖",
+                    summary: "固定样本", authorName: "测试用户", avatarURL: nil, replyCount: 1, agreeCount: 1,
+                    createdAt: UITestingFixture.fixtureYesterday ?? .now, listMedia: media)]
+            }
+            return [thread]
+        }
     }
 }
 #endif

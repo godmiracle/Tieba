@@ -344,12 +344,12 @@ struct HotFeedView: View {
                                                 allHidden: visible.isEmpty)
                     }
                     ForEach(visible) { thread in
-                        NavigationLink(value: thread) {
-                            ThreadRow(thread: thread)
+                        ThreadListMediaCard(thread: thread) {
+                            NavigationLink(value: thread) { ThreadRow(thread: thread) }
+                                .accessibilityIdentifier("thread-row-\(thread.id)")
+                                .contextMenu { LocalFilterThreadMenu(thread: thread, origin: .hot) }
                         }
                         .id(thread.id)
-                        .accessibilityIdentifier("thread-row-\(thread.id)")
-                        .contextMenu { LocalFilterThreadMenu(thread: thread, origin: .hot) }
                     }
                 } header: {
                     if let topic = model.selectedTopic {
