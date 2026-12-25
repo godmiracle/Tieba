@@ -341,6 +341,7 @@ private struct ThreadPayload: Decodable {
     let replyCount: Int
     let agreeCount: Int
     let createdAt: TimeInterval?
+    let listMedia: ThreadListMedia
 
     enum CodingKeys: String, CodingKey {
         case id = "thread_id"
@@ -353,6 +354,8 @@ private struct ThreadPayload: Decodable {
         case replyCount = "post_num"
         case agreeCount = "agree_num"
         case createdAt = "create_time"
+        case media
+        case videoInfo = "video_info"
     }
 
     init(from decoder: any Decoder) throws {
@@ -375,6 +378,10 @@ private struct ThreadPayload: Decodable {
         replyCount = max(container.compatibleInteger(forKey: .replyCount) ?? 0, 0)
         agreeCount = max(container.compatibleInteger(forKey: .agreeCount) ?? 0, 0)
         createdAt = container.compatibleTimeInterval(forKey: .createdAt)
+        let images = ((try? container.decode([HotMediaPayload].self, forKey: .media)) ?? [])
+            .compactMap(\.image)
+        let video = (try? container.decode(HotVideoPayload.self, forKey: .videoInfo))?.video
+        listMedia = .init(images: images, video: video)
     }
 
     var domainModel: ThreadSummary {
@@ -388,7 +395,54 @@ private struct ThreadPayload: Decodable {
             avatarURL: avatar.flatMap(secureURL),
             replyCount: replyCount,
             agreeCount: agreeCount,
-            createdAt: createdAt.flatMap(TiebaReadingTime.date(fromUnixSeconds:))
+            createdAt: createdAt.flatMap(TiebaReadingTime.date(fromUnixSeconds:)),
+            listMedia: listMedia
+        )
+    }
+}
+
+/// Hot rank's JSON media differs from ThreadInfo protobuf. Only fields
+/// confirmed by the anonymous topic response are accepted. Lossy per-media
+/// decoding protects the thread and its other valid pictures.
+private struct HotMediaPayload: Decodable {
+    let image: ThreadListImage?
+
+    enum CodingKeys: String, CodingKey {
+        case type
+        case thumbnail = "small_pic"
+        case preview = "big_pic"
+    }
+
+    init(from decoder: any Decoder) throws {
+        guard let container = try? decoder.container(keyedBy: CodingKeys.self),
+              (try? container.decode(String.self, forKey: .type)) == "pic" else {
+            image = nil
+            return
+        }
+        image = .confirmed(
+            thumbnail: (try? container.decode(String.self, forKey: .thumbnail)) ?? "",
+            galleryPreview: (try? container.decode(String.self, forKey: .preview)) ?? "",
+            // big_pic/water_pic are not evidence of an original file.
+            original: ""
+        )
+    }
+}
+
+private struct HotVideoPayload: Decodable {
+    let video: ThreadListVideo?
+    enum CodingKeys: String, CodingKey {
+        case playback = "video_url"
+        case poster = "thumbnail_url"
+    }
+
+    init(from decoder: any Decoder) throws {
+        guard let container = try? decoder.container(keyedBy: CodingKeys.self) else {
+            video = nil
+            return
+        }
+        video = .confirmed(
+            playback: (try? container.decode(String.self, forKey: .playback)) ?? "",
+            poster: (try? container.decode(String.self, forKey: .poster)) ?? ""
         )
     }
 }

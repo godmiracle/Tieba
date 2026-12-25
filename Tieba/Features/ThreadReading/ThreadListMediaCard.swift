@@ -186,8 +186,13 @@ nonisolated private final class ListMediaNoRedirect: NSObject, URLSessionTaskDel
 /// The feed loads only explicit small variants. Limit response bytes, decode
 /// one downsampled frame on this actor, and bound the decoded in-memory cache.
 /// No Cookie/credentials, persistent cache, autoplay or per-card detail calls.
-private actor ListMediaThumbnailLoader {
+actor ListMediaThumbnailLoader {
     static let shared = ListMediaThumbnailLoader()
+    /// Detail inline previews need more resolution than a feed tile,
+    /// but never decode the original bitmap into the scrolling document.
+    static let inline = ListMediaThumbnailLoader(byteLimit: 8 * 1024 * 1024,
+        maximumPixel: 1280, cacheCount: 24, cacheCost: 32 * 1024 * 1024,
+        connectionsPerHost: 2, rejectAnimation: true)
     private let cache = NSCache<NSURL, CGImage>()
     private let session: URLSession
     private struct Pending {
@@ -195,10 +200,19 @@ private actor ListMediaThumbnailLoader {
         var subscribers: Set<UUID>
     }
     private var pending: [URL: Pending] = [:]
-    private let byteLimit = 2 * 1024 * 1024
-    private enum Failure: Error { case unavailable }
+    private let byteLimit: Int
+    private let maximumPixel: Int
+    private let rejectAnimation: Bool
 
-    init() {
+    // Session injection is for deterministic URLProtocol tests; production
+    // instances always use the anonymous, no-redirect configuration below.
+    init(byteLimit: Int = 2 * 1024 * 1024, maximumPixel: Int = 420,
+         cacheCount: Int = 96, cacheCost: Int = 24 * 1024 * 1024,
+         connectionsPerHost: Int = 4, rejectAnimation: Bool = false,
+         session injectedSession: URLSession? = nil) {
+        self.byteLimit = byteLimit
+        self.maximumPixel = maximumPixel
+        self.rejectAnimation = rejectAnimation
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
@@ -206,14 +220,14 @@ private actor ListMediaThumbnailLoader {
         config.urlCache = nil
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 20
-        config.httpMaximumConnectionsPerHost = 4
-        session = URLSession(configuration: config, delegate: ListMediaNoRedirect(), delegateQueue: nil)
-        cache.countLimit = 96
-        cache.totalCostLimit = 24 * 1024 * 1024
+        config.httpMaximumConnectionsPerHost = connectionsPerHost
+        session = injectedSession ?? URLSession(configuration: config, delegate: ListMediaNoRedirect(), delegateQueue: nil)
+        cache.countLimit = cacheCount
+        cache.totalCostLimit = cacheCost
     }
 
     func image(for url: URL) async throws -> CGImage {
-        guard ThreadListMedia.safeImageURL(url.absoluteString) == url else { throw Failure.unavailable }
+        guard ThreadListMedia.safeImageURL(url.absoluteString) == url else { throw ThreadPreviewImageFailure.unavailable }
         try Task.checkCancellation()
         if let cached = cache.object(forKey: url as NSURL) { return cached }
         let subscriber = UUID()
@@ -252,27 +266,49 @@ private actor ListMediaThumbnailLoader {
         // cancellation; never collect the whole response then check its size.
         defer { bytes.task.cancel() }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-              http.url == url, http.mimeType?.lowercased().hasPrefix("image/") == true,
-              http.expectedContentLength <= Int64(byteLimit) else { throw Failure.unavailable }
+              http.url == url, http.mimeType?.lowercased().hasPrefix("image/") == true else {
+            throw ThreadPreviewImageFailure.unavailable
+        }
+        guard http.expectedContentLength <= Int64(byteLimit) else { throw ThreadPreviewImageFailure.tooLarge }
         let data = try await withTaskCancellationHandler {
             var data = Data()
             for try await byte in bytes {
-                guard data.count < byteLimit else { throw Failure.unavailable }
+                guard data.count < byteLimit else { throw ThreadPreviewImageFailure.tooLarge }
                 data.append(byte)
                 if data.count % 16_384 == 0 { try Task.checkCancellation() }
             }
             return data
         } onCancel: { bytes.task.cancel() }
         try Task.checkCancellation()
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 420,
-                kCGImageSourceShouldCacheImmediately: true
-              ] as CFDictionary) else { throw Failure.unavailable }
+        let thumbnail = try ThreadPreviewRaster.decode(data, maximumPixel: maximumPixel, rejectAnimation: rejectAnimation)
         try Task.checkCancellation()
         cache.setObject(thumbnail, forKey: url as NSURL, cost: thumbnail.bytesPerRow * thumbnail.height)
         return thumbnail
+    }
+}
+
+
+/// ImageIO materializes only a bounded first-frame preview. Keep this pure seam
+/// so pixel limits can be verified with local synthetic data, no media request.
+nonisolated enum ThreadPreviewImageFailure: Error, Equatable {
+    case unavailable, tooLarge, animatedImage
+}
+
+nonisolated enum ThreadPreviewRaster {
+    static func decode(_ data: Data, maximumPixel: Int, rejectAnimation: Bool = false) throws -> CGImage {
+        guard maximumPixel > 0,
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            throw ThreadPreviewImageFailure.unavailable
+        }
+        if rejectAnimation && CGImageSourceGetCount(source) > 1 {
+            throw ThreadPreviewImageFailure.animatedImage
+        }
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maximumPixel,
+            kCGImageSourceShouldCacheImmediately: true
+        ] as CFDictionary) else { throw ThreadPreviewImageFailure.unavailable }
+        return image
     }
 }

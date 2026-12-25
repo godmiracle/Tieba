@@ -199,11 +199,15 @@ private extension Array where Element == TBProtoPbContent {
     var domainFragments: [TiebaContentFragment] {
         map { proto in
             switch proto.type {
-            case 0, 9, 18, 27, 40:
+            case 0, 4, 9, 18, 27, 40:
                 return .text(proto.text)
             case 1:
-                return .link(text: proto.text, url: secureURL(proto.link))
+                return .link(text: proto.text, url: ThreadRichLinkPolicy.safeURL(proto.link))
             case 2, 11:
+                if !proto.text.isEmpty, !proto.c.isEmpty,
+                   ThreadEmojiAsset.url(for: proto.c) != nil {
+                    return .emojiWithCode(text: proto.text, code: proto.c)
+                }
                 return .emoji(proto.text.isEmpty ? proto.c : proto.text)
             case 5:
                 return .video(ThreadVideoSource.directURL(proto.link))
