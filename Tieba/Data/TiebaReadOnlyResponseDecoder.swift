@@ -189,15 +189,19 @@ private extension Array where Element == TBProtoPbContent {
         map { proto in
             switch proto.type {
             case 0, 9, 18, 27, 40:
-                .text(proto.text)
+                return .text(proto.text)
             case 1:
-                .link(text: proto.text, url: secureURL(proto.link))
+                return .link(text: proto.text, url: secureURL(proto.link))
             case 2, 11:
-                .emoji(proto.text.isEmpty ? proto.c : proto.text)
+                return .emoji(proto.text.isEmpty ? proto.c : proto.text)
             case 3, 20:
-                .image(secureURL(proto.cdnSrc.isEmpty ? proto.src : proto.cdnSrc))
+                let preview = secureURL(proto.cdnSrc.isEmpty ? proto.src : proto.cdnSrc)
+                if let original = secureURL(proto.originSrc), ThreadGalleryImage.isTrustedOriginal(original) {
+                    return .imageWithOriginal(preview: preview, original: original)
+                }
+                return .image(preview)
             default:
-                .unknown
+                return .unknown
             }
         }
     }
