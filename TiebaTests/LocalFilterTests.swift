@@ -89,10 +89,10 @@ struct LocalFilterTests {
     }
 
     @Test func verifiedWireIdentityPropagatesAndConflictingIDsAreNotAccepted() throws {
-        func protoThread(_ rowID: Int, _ embeddedID: Int) -> Data {
+        func protoThread(_ rowID: Int, _ embeddedID: Int, embeddedField: Int = 2) -> Data {
             ProtoWire.concat(ProtoWire.varint(1, 77), ProtoWire.string(3, "合成主题"),
                 ProtoWire.varint(27, 88), ProtoWire.string(28, "合成吧"), ProtoWire.varint(56, rowID),
-                ProtoWire.message(18, ProtoWire.concat(ProtoWire.varint(1, embeddedID), ProtoWire.string(4, "合成用户"))))
+                ProtoWire.message(18, ProtoWire.concat(ProtoWire.varint(embeddedField, embeddedID), ProtoWire.string(4, "合成用户"))))
         }
         let decoder = TiebaReadOnlyResponseDecoder()
         func forumThread(_ row: Int, _ embedded: Int) throws -> TiebaReadOnlyThread? {
@@ -110,7 +110,15 @@ struct LocalFilterTests {
         #expect(recommended.authorID == 66)
         #expect(recommended.forumID == 88)
         #expect(recommended.withForumID(90).authorID == 66)
+        let embeddedOnly = ProtoWire.message(2, ProtoWire.message(2, protoThread(0, 66)))
+        #expect(try decoder.decodePersonalizedPostPage(from: embeddedOnly, page: 1).threads.first?.authorID == 66)
         let conflict = ProtoWire.message(2, ProtoWire.message(2, protoThread(66, 67)))
         #expect(try decoder.decodePersonalizedPostPage(from: conflict, page: 1).threads.first?.authorID == nil)
+        // Field 1 is not the User.id contract and must never create an identity.
+        let unrelatedField = protoThread(0, 66, embeddedField: 1)
+        let unrelatedForum = ProtoWire.message(2, ProtoWire.message(7, unrelatedField))
+        let unrelatedRecommendation = ProtoWire.message(2, ProtoWire.message(2, unrelatedField))
+        #expect(try decoder.decodeThreadPage(from: unrelatedForum).threads.first?.authorID == nil)
+        #expect(try decoder.decodePersonalizedPostPage(from: unrelatedRecommendation, page: 1).threads.first?.authorID == nil)
     }
 }

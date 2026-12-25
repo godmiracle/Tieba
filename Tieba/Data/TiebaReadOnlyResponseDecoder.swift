@@ -1282,7 +1282,8 @@ private extension ThreadSummary {
                     row: fields.firstVarint(for: 56).flatMap { Int64(exactly: $0) },
                     // Only the confirmed ThreadInfo.author field 18 supplies identity;
                     // older fallback field 8 is not evidence of account identity.
-                    embedded: confirmedAuthor?.firstVarint(for: 1).flatMap { Int64(exactly: $0) }
+                    // User.id is field 2, matching TBProtoUser and the pinned schema.
+                    embedded: confirmedAuthor?.firstVarint(for: 2).flatMap { Int64(exactly: $0) }
                   ),
                   avatarURL: nil,
                   replyCount: Int(fields.firstVarint(for: 4) ?? 0),
