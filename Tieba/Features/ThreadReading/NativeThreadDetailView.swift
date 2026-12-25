@@ -7,6 +7,7 @@ struct NativeThreadDetailView: View {
     private static let scrollToTopThreshold: CGFloat = 600
 
     @Environment(\.readingThemeStore) private var readingThemeStore
+    @Environment(\.scenePhase) private var scenePhase
     @State private var model: NativeThreadDetailModel
     @Bindable private var library: LocalProfileLibraryModel
     private let loginModel: AccountLoginModel?
@@ -16,6 +17,7 @@ struct NativeThreadDetailView: View {
     @State private var isShowingScrollToTop = false
     @State private var selectedComments: NativeThreadCommentsModel?
     @State private var resumeRevision = 0
+    @State private var resumeKind: ReadingPositionKind = .manual
     @State private var handledResumeRevision = 0
     @State private var resumeScrollTarget: ReadingScrollTarget?
 
@@ -93,23 +95,38 @@ struct NativeThreadDetailView: View {
         .preferredColorScheme(theme.preferredColorScheme)
         .tint(theme.palette.accent)
         .toolbar {
-            if let position = model.readingPosition {
+            if model.readingPosition != nil || model.automaticReadingPosition != nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("阅读位置", systemImage: "clock.arrow.circlepath") {
-                        Button("继续上次阅读 · 第\(position.floor)楼", systemImage: "arrow.right") {
-                            resumeRevision += 1
+                        if let position = model.automaticReadingPosition {
+                            Button("继续上次阅读 · 第\(position.floor)楼", systemImage: "arrow.right") {
+                                resumeKind = .automatic
+                                resumeRevision += 1
+                            }
+                            .accessibilityIdentifier("thread-resume-automatic")
+                            Button("清除自动阅读位置", systemImage: "clock.badge.xmark", role: .destructive) {
+                                model.clearReadingPosition(kind: .automatic)
+                            }
+                            .accessibilityIdentifier("thread-clear-automatic-reading-position")
                         }
-                        .accessibilityIdentifier("thread-resume-position")
-                        Button(role: .destructive) {
-                            model.clearReadingPosition()
-                        } label: {
-                            Label("清除本机阅读位置", systemImage: "pin.slash")
+                        if let position = model.readingPosition {
+                            Button("继续手动标记 · 第\(position.floor)楼", systemImage: "pin") {
+                                resumeKind = .manual
+                                resumeRevision += 1
+                            }
+                            .accessibilityIdentifier("thread-resume-position")
+                            Button(role: .destructive) {
+                                model.clearReadingPosition()
+                            } label: {
+                                Label("清除手动阅读标记", systemImage: "pin.slash")
+                            }
+                            .accessibilityIdentifier("thread-clear-reading-position")
                         }
-                        .accessibilityIdentifier("thread-clear-reading-position")
                     }
                     .disabled(model.state != .loaded || model.isRestoringReadingPosition)
                     .accessibilityIdentifier("thread-reading-position-menu")
-                    .accessibilityLabel("阅读位置，第\(position.floor)楼")
+                    .accessibilityLabel(model.readingPosition.map { "阅读位置，手动标记第\($0.floor)楼" }
+                        ?? model.automaticReadingPosition.map { "阅读位置，自动第\($0.floor)楼" } ?? "阅读位置")
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -161,7 +178,8 @@ struct NativeThreadDetailView: View {
             guard resumeRevision > handledResumeRevision else { return }
             let revision = resumeRevision
             handledResumeRevision = revision
-            if let target = await model.restoreReadingPosition(), !Task.isCancelled {
+            let kind = resumeKind
+            if let target = await model.restoreReadingPosition(kind: kind), !Task.isCancelled {
                 resumeScrollTarget = .init(postID: target, revision: revision)
             }
         }
@@ -169,6 +187,10 @@ struct NativeThreadDetailView: View {
             NativeThreadCommentsView(model: comments)
         }
         .onChange(of: model.state) { _, _ in recordSuccessfulVisitIfNeeded() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { model.invalidateAutomaticCapture(clearVisible: true) }
+        }
+        .onDisappear { model.invalidateAutomaticCapture(clearVisible: true) }
         .alert(
             "收藏操作失败",
             isPresented: Binding(get: { favoriteError != nil }, set: { if !$0 { favoriteError = nil } })
@@ -209,11 +231,18 @@ struct NativeThreadDetailView: View {
                     Section {
                         ForEach(model.posts) { post in
                             NativeThreadPostRow(post: post, canOpenComments: model.canOpenComments(for: post), openComments: {
+                                model.invalidateAutomaticCapture()
                                 selectedComments = model.commentsModel(for: post)
-                            }, isReadingMarked: model.readingPosition?.postID == post.id,
+                            }, onPresentOverlay: { model.invalidateAutomaticCapture() }, isReadingMarked: model.readingPosition?.postID == post.id,
                                readingMark: model.canMarkReadingPosition(post) && !model.isRestoringReadingPosition
                                 ? { model.markReadingPosition(post) } : nil)
                                 .id(post.id)
+                                .onScrollVisibilityChange(threshold: 0.01) { visible in
+                                    model.readingVisibilityChanged(postID: post.id, visible: visible)
+                                }
+                                .onDisappear {
+                                    model.readingVisibilityChanged(postID: post.id, visible: false)
+                                }
                         }
 
                         if model.isLoadingMore {
@@ -255,7 +284,19 @@ struct NativeThreadDetailView: View {
                     }
                 }
                 .onChange(of: resumeScrollTarget) { _, target in
-                    if let target { proxy.scrollTo(target.postID, anchor: .top) }
+                    if let target {
+                        model.invalidateAutomaticCapture()
+                        proxy.scrollTo(target.postID, anchor: .top)
+                    }
+                }
+                .onScrollPhaseChange { _, phase in
+                    switch phase {
+                    case .interacting: model.automaticUserScrollBegan()
+                    case .idle: model.automaticUserScrollEnded()
+                    case .animating: model.invalidateAutomaticCapture()
+                    case .tracking, .decelerating: break
+                    @unknown default: model.invalidateAutomaticCapture()
+                    }
                 }
                 .onScrollGeometryChange(for: ThreadDetailScrollState.self) { geometry in
                     let contentOffset = geometry.contentOffset.y + geometry.contentInsets.top
@@ -278,6 +319,7 @@ struct NativeThreadDetailView: View {
                 if isShowingScrollToTop,
                    let firstPostID = model.posts.first?.id {
                     Button {
+                        model.invalidateAutomaticCapture()
                         withAnimation(.easeInOut(duration: 0.35)) {
                             proxy.scrollTo(firstPostID, anchor: .top)
                         }
@@ -318,6 +360,7 @@ private struct NativeThreadPostRow: View {
     let post: TiebaPost
     let canOpenComments: Bool
     let openComments: () -> Void
+    let onPresentOverlay: () -> Void
     let isReadingMarked: Bool
     let readingMark: (() -> Void)?
 
@@ -347,7 +390,7 @@ private struct NativeThreadPostRow: View {
                 }
             }
 
-            ThreadOrderedContentView(fragments: post.fragments, identity: "thread", postID: post.id)
+            ThreadOrderedContentView(fragments: post.fragments, identity: "thread", postID: post.id, onPresentOverlay: onPresentOverlay)
 
             if canOpenComments {
                 Button(action: openComments) {

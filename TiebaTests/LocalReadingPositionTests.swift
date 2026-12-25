@@ -136,6 +136,89 @@ struct LocalReadingPositionTests {
         #expect(model.readingPosition == nil)
     }
 
+    @Test
+    func automaticAndManualRecordsAreIndependentAndBadAutomaticBytesArePreserved() throws {
+        let name = "tieba.auto-position.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = LocalReadingPositionStore(defaults: defaults)
+        let hand = position(thread: 100, post: 30, page: 3, date: 1)
+        let auto = position(thread: 100, post: 40, page: 4, date: 2)
+        #expect(store.save(hand))
+        let manualBytes = defaults.data(forKey: LocalReadingPositionStore.storageKey)
+        #expect(store.save(auto, kind: .automatic))
+        #expect(store.position(for: 100) == hand)
+        #expect(store.position(for: 100, kind: .automatic) == auto)
+        #expect(defaults.data(forKey: LocalReadingPositionStore.storageKey) == manualBytes)
+        let bad = Data("future".utf8)
+        defaults.set(bad, forKey: LocalReadingPositionStore.automaticStorageKey)
+        #expect(!store.save(auto, kind: .automatic))
+        #expect(!store.remove(threadID: 100, kind: .automatic))
+        #expect(defaults.data(forKey: LocalReadingPositionStore.automaticStorageKey) == bad)
+        #expect(store.remove(threadID: 100))
+        #expect(defaults.data(forKey: LocalReadingPositionStore.automaticStorageKey) == bad)
+    }
+
+    @Test
+    func automaticCaptureRequiresUserScrollAndConfirmedVisibleFloor() async {
+        let store = LocalReadingPositionStore()
+        let service = ResumeDetailService(pages: [
+            1: makePage(1, posts: [post(10, floor: 1), post(11, floor: 2)]),
+            2: makePage(2, posts: [post(20, floor: 31)])
+        ])
+        let model = NativeThreadDetailModel(thread: summary, service: service, positionStore: store,
+                                            automaticDebounce: .milliseconds(1))
+        await model.loadIfNeeded()
+        model.readingVisibilityChanged(postID: 10, visible: true)
+        model.automaticUserScrollEnded() // initial render, no real interaction
+        await model.awaitAutomaticCaptureForTesting()
+        #expect(model.automaticReadingPosition == nil)
+        model.markReadingPosition(model.posts[0])
+        model.automaticUserScrollBegan()
+        model.readingVisibilityChanged(postID: 11, visible: true)
+        model.readingVisibilityChanged(postID: 99, visible: true) // not a loaded confirmed post
+        model.automaticUserScrollEnded()
+        await model.awaitAutomaticCaptureForTesting()
+        #expect(model.automaticReadingPosition?.postID == 11)
+        #expect(model.readingPosition?.postID == 10)
+        await model.loadMore()
+        model.automaticUserScrollBegan()
+        model.readingVisibilityChanged(postID: 20, visible: true)
+        model.automaticUserScrollEnded()
+        await model.awaitAutomaticCaptureForTesting()
+        #expect(model.automaticReadingPosition?.page == 2)
+        #expect(await model.restoreReadingPosition(kind: .automatic) == 20)
+        #expect(model.favoritePostID == 10)
+        #expect(model.readingPosition?.postID == 10)
+        model.clearReadingPosition(kind: .automatic)
+        #expect(model.automaticReadingPosition == nil)
+        #expect(model.readingPosition?.postID == 10)
+    }
+
+    @Test
+    func autoCaptureInvalidationBeforeSettleAndMissingPageNeverOverwritePriorAnchor() async {
+        let store = LocalReadingPositionStore()
+        let saved = position(thread: 100, post: 40, page: 4, date: 10)
+        #expect(store.save(saved, kind: .automatic))
+        let service = ResumeDetailService(pages: [1: makePage(1, posts: [post(10, floor: 1)])])
+        let model = NativeThreadDetailModel(thread: summary, service: service, positionStore: store,
+                                            automaticDebounce: .milliseconds(30))
+        await model.loadIfNeeded()
+        model.readingVisibilityChanged(postID: 10, visible: true)
+        model.automaticUserScrollBegan()
+        model.automaticUserScrollEnded()
+        model.invalidateAutomaticCapture(clearVisible: true) // sheet, navigation, programmatic scroll
+        try? await Task.sleep(for: .milliseconds(45))
+        #expect(store.position(for: 100, kind: .automatic) == saved)
+        service.pages[1] = makePage(0, posts: [post(10, floor: 1)])
+        await model.reload()
+        model.readingVisibilityChanged(postID: 10, visible: true)
+        model.automaticUserScrollBegan()
+        model.automaticUserScrollEnded()
+        await model.awaitAutomaticCaptureForTesting()
+        #expect(store.position(for: 100, kind: .automatic) == saved)
+    }
+
     private var summary: ThreadSummary {
         .init(id: 100, forumName: "测试", title: "本机测试帖", summary: "", authorName: "",
               avatarURL: nil, replyCount: 150, agreeCount: 0, createdAt: .now)

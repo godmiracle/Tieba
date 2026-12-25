@@ -19,6 +19,13 @@ final class NativeThreadDetailModel {
     private(set) var isLoadingMore = false
     private(set) var appendError: String?
     private(set) var readingPosition: LocalReadingPosition?
+    private(set) var automaticReadingPosition: LocalReadingPosition?
+    @ObservationIgnored private var visiblePostIDs: Set<Int64> = []
+    @ObservationIgnored private var automaticCaptureTask: Task<Void, Never>?
+    @ObservationIgnored private var automaticUserScrolling = false
+    @ObservationIgnored private var automaticWaitingForIdle = false
+    @ObservationIgnored private var automaticWindowConfirmed = false
+    private let automaticDebounce: Duration
     private(set) var readingPositionError: String?
     private(set) var isRestoringReadingPosition = false
     private(set) var startsAfterFirstPage = false
@@ -39,16 +46,20 @@ final class NativeThreadDetailModel {
         self.service = URLSessionTiebaReadOnlyClient()
         let store = LocalReadingPositionStore.appStore()
         self.positionStore = store
+        self.automaticDebounce = .milliseconds(400)
         self.readingPosition = store.position(for: thread.id)
+        self.automaticReadingPosition = store.position(for: thread.id, kind: .automatic)
     }
 
     init(thread: ThreadSummary, service: any TiebaReadOnlyServing,
-         positionStore: LocalReadingPositionStore? = nil) {
+         positionStore: LocalReadingPositionStore? = nil, automaticDebounce: Duration = .milliseconds(400)) {
         self.threadSummary = thread
         self.service = service
         let store = positionStore ?? LocalReadingPositionStore()
         self.positionStore = store
+        self.automaticDebounce = automaticDebounce
         self.readingPosition = store.position(for: thread.id)
+        self.automaticReadingPosition = store.position(for: thread.id, kind: .automatic)
     }
 
     var title: String {
@@ -81,23 +92,85 @@ final class NativeThreadDetailModel {
         }
     }
 
-    func clearReadingPosition() {
+    func clearReadingPosition(kind: ReadingPositionKind = .manual) {
         guard !isRestoringReadingPosition else { return }
-        if positionStore.remove(threadID: threadSummary.id) {
-            readingPosition = nil
+        if kind == .automatic { invalidateAutomaticCapture() }
+        if positionStore.remove(threadID: threadSummary.id, kind: kind) {
+            if kind == .manual { readingPosition = nil } else { automaticReadingPosition = nil }
             readingPositionError = nil
         } else {
             readingPositionError = "未能清除本机阅读位置，原有记录未修改。"
         }
     }
 
+    // Visibility is only a candidate. It cannot write until an actual user
+    // interaction scroll phase has settled; pre-render/onAppear never count.
+    func readingVisibilityChanged(postID: Int64, visible: Bool) {
+        if visible { visiblePostIDs.insert(postID) } else { visiblePostIDs.remove(postID) }
+        if automaticWaitingForIdle { scheduleAutomaticCapture() }
+    }
+
+    func automaticUserScrollBegan() {
+        guard state == .loaded, automaticWindowConfirmed, !isRestoringReadingPosition else { return }
+        invalidateAutomaticCapture()
+        automaticUserScrolling = true
+    }
+
+    func automaticUserScrollEnded() {
+        guard automaticUserScrolling else { return }
+        automaticUserScrolling = false
+        automaticWaitingForIdle = true
+        scheduleAutomaticCapture()
+    }
+
+    func invalidateAutomaticCapture(clearVisible: Bool = false) {
+        automaticCaptureTask?.cancel()
+        automaticCaptureTask = nil
+        automaticUserScrolling = false
+        automaticWaitingForIdle = false
+        if clearVisible { visiblePostIDs.removeAll() }
+    }
+
+    private func scheduleAutomaticCapture() {
+        automaticCaptureTask?.cancel()
+        let generation = requestGeneration
+        let delay = automaticDebounce
+        automaticCaptureTask = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, !Task.isCancelled, generation == self.requestGeneration else { return }
+            self.commitAutomaticCapture()
+        }
+    }
+
+    private func commitAutomaticCapture() {
+        defer { automaticWaitingForIdle = false; automaticCaptureTask = nil }
+        guard automaticWaitingForIdle, state == .loaded, automaticWindowConfirmed,
+              !isRestoringReadingPosition,
+              let post = posts.last(where: { visiblePostIDs.contains($0.id) && canMarkReadingPosition($0) }),
+              let page = confirmedPages[post.id] else { return }
+        guard automaticReadingPosition?.postID != post.id || automaticReadingPosition?.page != page else { return }
+        let position = LocalReadingPosition(threadID: threadSummary.id, postID: post.id,
+                                            floor: post.floor, page: page, savedAt: .now)
+        if positionStore.save(position, kind: .automatic) {
+            automaticReadingPosition = position
+        } else {
+            readingPositionError = "无法保存自动阅读位置，原有记录未修改。"
+        }
+    }
+
+    #if DEBUG
+    func awaitAutomaticCaptureForTesting() async { await automaticCaptureTask?.value }
+    #endif
+
     /// Do not call this automatically on entry. Restore only after the user
     /// requests it. Reuse the loaded window when possible; otherwise request
     /// the recorded page once, and replace content only after verifying the
     /// stable post ID belongs to the same thread.
-    func restoreReadingPosition() async -> Int64? {
+    func restoreReadingPosition(kind: ReadingPositionKind = .manual) async -> Int64? {
         guard state == .loaded, !isRestoringReadingPosition,
-              let position = readingPosition, position.isValid else { return nil }
+              let position = kind == .manual ? readingPosition : automaticReadingPosition,
+              position.isValid else { return nil }
+        invalidateAutomaticCapture(clearVisible: true)
         readingPositionError = nil
         if confirmedPages[position.postID] != nil,
            posts.contains(where: { $0.id == position.postID && ($0.threadID == 0 || $0.threadID == threadSummary.id) }) {
@@ -125,6 +198,7 @@ final class NativeThreadDetailModel {
             posts = Self.uniqueSortedPosts(page.posts)
             confirmedPages = [:]
             recordConfirmedPages(page, requestedPage: position.page)
+            automaticWindowConfirmed = !confirmedPages.isEmpty
             thread = page.thread
             currentPage = position.page
             startsAfterFirstPage = position.page > 1
@@ -177,6 +251,8 @@ final class NativeThreadDetailModel {
     }
 
     func reload() async {
+        invalidateAutomaticCapture(clearVisible: true)
+        automaticWindowConfirmed = false
         let previousPage = currentPage
         let previousHasMore = hasMore
         requestGeneration &+= 1
@@ -200,6 +276,7 @@ final class NativeThreadDetailModel {
             posts = Self.uniqueSortedPosts(page.posts)
             confirmedPages = [:]
             recordConfirmedPages(page, requestedPage: 1)
+            automaticWindowConfirmed = !Task.isCancelled && !confirmedPages.isEmpty
             startsAfterFirstPage = false
             favoritePostID = posts.first?.id
             currentPage = Self.resolvedPage(in: page, requestedPage: 1)

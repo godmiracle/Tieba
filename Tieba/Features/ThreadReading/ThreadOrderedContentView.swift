@@ -7,6 +7,7 @@ struct ThreadOrderedContentView: View {
     let fragments: [TiebaContentFragment]
     let identity: String
     let postID: Int64
+    var onPresentOverlay: () -> Void = {}
     @State private var presentation: Presentation?
 
     private enum Presentation: Identifiable {
@@ -35,11 +36,11 @@ struct ThreadOrderedContentView: View {
                         .lineSpacing(6)
                         .textSelection(.enabled)
                 case .richText(let runs):
-                    ThreadRichParagraph(runs: runs)
+                    ThreadRichParagraph(runs: runs, onPresentOverlay: onPresentOverlay)
                         .accessibilityIdentifier("\(identity)-rich-\(postID)-\(offset)")
                 case .image(let index):
                     if images.indices.contains(index) {
-                        Button { presentation = .images(index) } label: {
+                        Button { onPresentOverlay(); presentation = .images(index) } label: {
                             ThreadBoundedImage(url: images[index].preview, useInlinePreview: true) { phase in
                                 switch phase {
                                 case .empty: ProgressView().tint(palette.accent)
@@ -58,7 +59,7 @@ struct ThreadOrderedContentView: View {
                     }
                 case .video(let url):
                     if let url {
-                        Button { presentation = .video(url) } label: {
+                        Button { onPresentOverlay(); presentation = .video(url) } label: {
                             Label("播放视频", systemImage: "play.circle.fill")
                                 .foregroundStyle(palette.accent)
                                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -91,6 +92,7 @@ private struct ThreadRichParagraph: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.openURL) private var systemOpenURL
     let runs: [ThreadInlineRun]
+    let onPresentOverlay: () -> Void
     @State private var images: [String: UIImage] = [:]
     @State private var requestedLink: URL?
 
@@ -130,6 +132,7 @@ private struct ThreadRichParagraph: View {
                           guard case let .link(_, link) = run else { return false }
                           return link == checked
                       }) else { return .discarded }
+                onPresentOverlay()
                 requestedLink = checked
                 return .handled
             })
