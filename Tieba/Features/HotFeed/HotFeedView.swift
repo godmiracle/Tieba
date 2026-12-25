@@ -604,7 +604,7 @@ enum HomeChannelSwipePolicy {
     }
 }
 
-private struct HomeChannelPanGesture: UIGestureRecognizerRepresentable {
+struct HomeChannelPanGesture: UIGestureRecognizerRepresentable {
     let enabled: Bool
     let onSwipe: (HomeSwipeDirection) -> Void
 

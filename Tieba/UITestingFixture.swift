@@ -431,6 +431,21 @@ enum UITestingFixture {
                 isComment: false,
                 createdAt: nil
             )
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-search-categories") {
+                func row(_ id: Int64, _ reply: Bool) -> TiebaSearchResult {
+                    .init(id: id, threadID: thread.id, postID: id, forumName: forum.name,
+                          title: reply ? "测试回复命中" : "测试主题命中", text: "测试搜索样本",
+                          authorName: "搜索用户", isComment: reply, createdAt: nil)
+                }
+                let rows: [TiebaSearchResult] = request.onlyThread ? [result] :
+                    request.page == 1 ? [result, row(20_260_703, true)] :
+                    request.page == 2 ? [row(20_260_704, false)] : [row(20_260_705, true)]
+                return .init(page: .init(pageSize: 30, currentPage: request.page,
+                                         totalCount: request.onlyThread ? 1 : 4,
+                                         totalPage: request.onlyThread ? 1 : 3,
+                                         hasMore: !request.onlyThread && request.page < 3,
+                                         hasPrevious: request.page > 1), results: rows)
+            }
             return TiebaSearchPage(page: page, results: [result])
         }
         func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] { [] }

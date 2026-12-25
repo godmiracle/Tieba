@@ -248,6 +248,64 @@ final class TiebaUITests: XCTestCase {
     }
 
     @MainActor
+    func testSearchCategoriesFilterRawPagesAndLocalHistoryRestoresDraftOnly() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-search-categories"])
+        let entry = app.descendants(matching: .any)["home-search-entry"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5)); entry.tap()
+        let query = app.textFields["search-query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "Dedicated search entry should focus the field.")
+        app.segmentedControls["search-kind"].buttons["帖子"].tap()
+        let forum = app.textFields["search-forum-name"]
+        forum.tap(); forum.typeText("fixture")
+        query.tap(); query.typeText("category")
+        app.buttons["search-submit"].tap()
+
+        let category = app.segmentedControls["search-post-category"]
+        let all = category.buttons["全部"]
+        let topic = category.buttons["主题"]
+        let reply = category.buttons["回复"]
+        let themeRow = app.descendants(matching: .any)["search-result-20260702"].firstMatch
+        let replyRow = app.descendants(matching: .any)["search-result-20260703"].firstMatch
+        XCTAssertTrue(themeRow.waitForExistence(timeout: 8))
+        XCTAssertTrue(replyRow.waitForExistence(timeout: 5) && all.isSelected)
+        topic.tap()
+        XCTAssertTrue(themeRow.waitForExistence(timeout: 5) && topic.isSelected)
+        XCTAssertFalse(replyRow.exists)
+        themeRow.swipeLeft()
+        let replySelected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in reply.isSelected }, object: reply)
+        wait(for: [replySelected], timeout: 8)
+        XCTAssertTrue(replyRow.waitForExistence(timeout: 8))
+        XCTAssertFalse(themeRow.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["search-local-reply-filter"].firstMatch.exists)
+        let more = app.buttons["search-load-more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5)); more.tap()
+        XCTAssertTrue(more.waitForExistence(timeout: 5), "A raw page without replies must not terminate pagination.")
+        XCTAssertTrue(replyRow.exists)
+        XCTAssertFalse(app.descendants(matching: .any)["search-result-20260704"].firstMatch.exists)
+        more.tap()
+        let secondReply = app.descendants(matching: .any)["search-result-20260705"].firstMatch
+        XCTAssertTrue(secondReply.waitForExistence(timeout: 5))
+        XCTAssertFalse(more.exists)
+        replyRow.swipeRight()
+        let topicSelected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in topic.isSelected }, object: topic)
+        wait(for: [topicSelected], timeout: 8)
+        XCTAssertTrue(themeRow.waitForExistence(timeout: 5) && !replyRow.exists)
+        all.tap()
+        XCTAssertTrue(replyRow.waitForExistence(timeout: 5) && themeRow.exists)
+
+        app.buttons["search-clear-query"].tap()
+        let saved = app.buttons["search-history-entry-category"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        XCTAssertFalse(themeRow.exists)
+        saved.tap()
+        XCTAssertEqual(query.value as? String, "category")
+        XCTAssertFalse(themeRow.exists, "History restores draft only; no automatic network search.")
+        app.buttons["search-history-delete-category"].tap()
+        XCTAssertFalse(saved.exists)
+    }
+
+    @MainActor
     func testSearchKeepsSubmittedContextWhenDraftChangesAndClearResets() throws {
         let app = launchFixtureApp()
         let entry = app.descendants(matching: .any)["home-search-entry"].firstMatch
