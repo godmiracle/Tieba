@@ -1839,6 +1839,128 @@ struct SearchRequestStabilityTests {
     }
 }
 
+
+@MainActor
+@Suite(.serialized)
+struct SearchCategoryAndHistoryTests {
+    @Test func onlyTopicsUsesVerifiedWireAndCategorySnapshotsStayIndependent() async {
+        let service = ControlledSearchService()
+        let model = SearchModel(service: service, initialForumName: "swift")
+        model.query = "async"
+        let all = Task { await model.submit() }
+        await service.waitForPosts(1)
+        service.finishPosts(0, .success(service.page(1, ids: [1, 2], more: true, replyIDs: [2])))
+        await all.value
+        #expect(model.results.map(\.id) == [1, 2])
+        let topics = Task { await model.selectCategory(.topics) }
+        await service.waitForPosts(2)
+        #expect(service.postRequests[1].onlyThread && service.postRequests[1].kind == .all)
+        service.finishPosts(1, .success(service.page(1, ids: [10, 11], more: false, replyIDs: [11])))
+        await topics.value
+        #expect(model.results.map(\.id) == [10])
+        // Changed draft must not accidentally change the submitted category scope.
+        model.query = "new draft"
+        let replies = Task { await model.selectCategory(.replies) }
+        await service.waitForPosts(3)
+        #expect(!service.postRequests[2].onlyThread && service.postRequests[2].kind == .all)
+        #expect(service.postRequests[2].query == "async")
+        service.finishPosts(2, .success(service.page(1, ids: [20, 21], more: true, replyIDs: [21])))
+        await replies.value
+        #expect(model.results.map(\.id) == [21] && model.draftDiffersFromSubmitted)
+        await model.selectCategory(.all)
+        #expect(model.results.map(\.id) == [1, 2] && model.hasMore && model.currentPage == 1)
+        await model.selectCategory(.topics)
+        #expect(model.results.map(\.id) == [10] && !model.hasMore)
+        await model.selectCategory(.replies)
+        #expect(model.results.map(\.id) == [21] && model.hasMore)
+        #expect(service.postRequests.count == 3)
+    }
+
+    @Test func repliesUseRawProgressAcrossFilteredEmptyPagesAndRejectDuplicates() async {
+        let service = ControlledSearchService()
+        let model = SearchModel(service: service, initialForumName: "swift")
+        await model.selectCategory(.replies)
+        model.query = "async"
+        let initial = Task { await model.submit() }
+        await service.waitForPosts(1)
+        #expect(service.postRequests[0].kind == .all && !service.postRequests[0].onlyThread)
+        service.finishPosts(0, .success(service.page(1, ids: [1, 2], more: true)))
+        await initial.value
+        #expect(model.state == .empty && model.hasMore && model.currentPage == 1)
+        let next = Task { await model.loadMore() }
+        await service.waitForPosts(2)
+        service.finishPosts(1, .success(service.page(2, ids: [3], more: true)))
+        await next.value
+        #expect(model.state == .empty && model.hasMore && model.currentPage == 2)
+        let third = Task { await model.loadMore() }
+        await service.waitForPosts(3)
+        service.finishPosts(2, .success(service.page(3, ids: [3, 4, 4], more: true, replyIDs: [4])))
+        await third.value
+        #expect(model.state == .loaded && model.results.map(\.id) == [4] && model.hasMore)
+        let duplicate = Task { await model.loadMore() }
+        await service.waitForPosts(4)
+        service.finishPosts(3, .success(service.page(4, ids: [3, 4], more: true, replyIDs: [4])))
+        await duplicate.value
+        #expect(model.results.map(\.id) == [4] && !model.hasMore && model.paginationNotice != nil)
+        #expect(service.postRequests.map(\.page) == [1, 2, 3, 4])
+    }
+
+    @Test func lateCategoryResponseDoesNotReplaceNewCategory() async {
+        let service = ControlledSearchService()
+        let model = SearchModel(service: service, initialForumName: "swift")
+        model.query = "async"
+        let all = Task { await model.submit() }
+        await service.waitForPosts(1)
+        service.finishPosts(0, .success(service.page(1, ids: [1], more: false)))
+        await all.value
+        let old = Task { await model.selectCategory(.topics) }
+        await service.waitForPosts(2)
+        let new = Task { await model.selectCategory(.replies) }
+        await service.waitForPosts(3)
+        service.finishPosts(1, .success(service.page(1, ids: [99], more: false)))
+        await old.value
+        #expect(service.cancelledPostIndices.contains(1) && model.submitted?.category == .replies && model.state == .loading)
+        service.finishPosts(2, .success(service.page(1, ids: [22], more: false, replyIDs: [22])))
+        await new.value
+        #expect(model.results.map(\.id) == [22])
+    }
+
+    @Test func historyIsLocalDeduplicatedAndTappingDoesNotSendRequests() async throws {
+        let name = "TiebaTests.SearchHistory.\(UUID())"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = LocalSearchHistoryStore(defaults: defaults)
+        let service = ControlledSearchService()
+        let model = SearchModel(service: service, initialForumName: "swift", historyStore: store)
+        model.query = " async "
+        let first = Task { await model.submit() }
+        await service.waitForPosts(1)
+        service.finishPosts(0, .success(service.page(1, ids: [1], more: false)))
+        await first.value
+        let second = Task { await model.submit() }
+        await service.waitForPosts(2)
+        service.finishPosts(1, .success(service.page(1, ids: [1], more: false)))
+        await second.value
+        #expect(model.history.count == 1)
+        let restored = SearchModel(service: service, historyStore: LocalSearchHistoryStore(defaults: defaults))
+        #expect(restored.history == model.history)
+        let entry = try #require(restored.history.first)
+        restored.useHistory(entry)
+        #expect(restored.query == "async" && restored.forumName == "swift" && restored.state == .idle)
+        #expect(restored.submitted == nil && service.postRequests.count == 2)
+        restored.deleteHistory(entry)
+        #expect(SearchModel(service: service, historyStore: store).history.isEmpty)
+    }
+
+    @Test func categoryNeighborsDoNotWrap() {
+        #expect(SearchCategory.all.adjacent(.previous) == nil)
+        #expect(SearchCategory.all.adjacent(.next) == .topics)
+        #expect(SearchCategory.topics.adjacent(.next) == .replies)
+        #expect(SearchCategory.replies.adjacent(.previous) == .topics)
+        #expect(SearchCategory.replies.adjacent(.next) == nil)
+    }
+}
+
 /// Deliberately ignores cancellation until the test supplies its result, to
 /// prove generation ownership even with a slow cancellation-unaware transport.
 @MainActor
@@ -1854,12 +1976,12 @@ private final class ControlledSearchService: TiebaReadOnlyServing {
 
     var forumInfo: TiebaForumInfo { MockTiebaReadOnlyService.fixture().forumInfo }
 
-    func page(_ number: Int, ids: [Int64], more: Bool) -> TiebaSearchPage {
+    func page(_ number: Int, ids: [Int64], more: Bool, replyIDs: Set<Int64> = []) -> TiebaSearchPage {
         .init(page: .init(pageSize: 30, currentPage: number, totalCount: ids.count,
                           totalPage: more ? number + 1 : number, hasMore: more, hasPrevious: number > 1),
               results: ids.map { id in
                   .init(id: id, threadID: id, postID: id, forumName: "", title: "结果 \(id)",
-                        text: "", authorName: "", isComment: false, createdAt: nil)
+                        text: "", authorName: "", isComment: replyIDs.contains(id), createdAt: nil)
               })
     }
 

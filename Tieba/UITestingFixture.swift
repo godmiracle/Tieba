@@ -39,7 +39,8 @@ enum UITestingFixture {
             library: library,
             detailService: detailService,
             accountLogin: accountLogin,
-            accountService: accountService
+            accountService: accountService,
+            localFilterStore: LocalFilterStore(defaults: nil)
         )
     }
 
@@ -265,6 +266,23 @@ enum UITestingFixture {
         func search(_ request: TiebaSearchRequest) async throws -> TiebaSearchPage { throw TiebaReadOnlyClientError.emptyContent }
         func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] { [] }
         func fetchPersonalizedPosts(_ request: PersonalizedPostPageRequest) async throws -> TiebaPersonalizedPostPage {
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-local-filters") {
+                let rows = [
+                    ThreadSummary(id: 20_269_401, forumName: "过滤测试吧", forumID: 91,
+                        title: "blockme 合成帖", summary: "", authorName: "同名作者", authorID: 101,
+                        avatarURL: nil, replyCount: 0, agreeCount: 0, createdAt: .now),
+                    ThreadSummary(id: 20_269_402, forumName: "保留测试吧", forumID: 92,
+                        title: "同名不同身份", summary: "", authorName: "同名作者", authorID: 202,
+                        avatarURL: nil, replyCount: 0, agreeCount: 0, createdAt: .now),
+                    ThreadSummary(id: 20_269_403, forumName: "其他测试吧", forumID: 93,
+                        title: "同一身份另一帖", summary: "", authorName: "新昵称", authorID: 101,
+                        avatarURL: nil, replyCount: 0, agreeCount: 0, createdAt: .now),
+                    ThreadSummary(id: 20_269_404, forumName: "其他测试吧", forumID: 93,
+                        title: "身份未知保留帖", summary: "", authorName: "同名作者",
+                        avatarURL: nil, replyCount: 0, agreeCount: 0, createdAt: .now)
+                ]
+                return .init(page: request.page, threads: request.page == 1 ? rows : [], hasMore: false)
+            }
             if request.page == 1,
                failsFirstInitialRequest,
                await state.consumeFirstInitialFailure() {
@@ -355,7 +373,13 @@ enum UITestingFixture {
             TiebaPost(
                 id: threadID * 10 + Int64(floor), threadID: threadID, floor: floor, authorID: Int64(floor),
                 authorName: "本机用户", createdAt: nil, fragments: [.text(text)] +
-                    (ProcessInfo.processInfo.arguments.contains("-ui-testing-gallery-pull") ?
+                    (ProcessInfo.processInfo.arguments.contains("-ui-testing-gallery-originals") ?
+                        [.imageWithOriginal(preview: URL(string: "https://fixture.invalid/tieba-gallery-1.png"),
+                                            original: URL(string: "https://tiebapic.baidu.com/fixture-original-1.png")!),
+                         .imageWithOriginal(preview: URL(string: "https://fixture.invalid/tieba-gallery-2.png"),
+                                            original: URL(string: "https://tiebapic.baidu.com/fixture-original-2.png")!),
+                         .image(URL(string: "https://fixture.invalid/tieba-gallery-1.png"))] :
+                    ProcessInfo.processInfo.arguments.contains("-ui-testing-gallery-pull") ?
                         [.image(URL(string: "https://fixture.invalid/tieba-gallery-1.png")),
                          .image(URL(string: "https://fixture.invalid/tieba-gallery-2.png"))] :
                     ProcessInfo.processInfo.arguments.contains("-ui-testing-reading-foundations") ?
@@ -372,6 +396,15 @@ enum UITestingFixture {
 
         func fetchThreads(_ request: TiebaThreadListRequest) async throws -> TiebaThreadPage {
             guard matchesFixtureForumName(request.forumName) else { throw TiebaReadOnlyClientError.emptyContent }
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-local-filters") {
+                let responsePage = TiebaPageInfo(pageSize: 30, currentPage: request.page, totalCount: 2,
+                    totalPage: 2, hasMore: request.page == 1, hasPrevious: request.page > 1)
+                let thread = TiebaReadOnlyThread(id: 20_269_500 + Int64(request.page), forumID: 1, forumName: forum.name,
+                    title: "本机过滤续页测试 \(request.page)", summary: "", authorName: "吧内作者",
+                    replyCount: 0, viewCount: 0, createdAt: nil, updatedAt: nil, isPinned: false,
+                    isGood: request.category == .featured, authorID: 303)
+                return .init(forum: forum, page: responsePage, threads: [thread])
+            }
             if ProcessInfo.processInfo.arguments.contains("-ui-testing-forum-sorting") {
                 let base: Int64 = switch request.category {
                 case .latestReply: 20_261_100
@@ -431,6 +464,21 @@ enum UITestingFixture {
                 isComment: false,
                 createdAt: nil
             )
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-search-categories") {
+                func row(_ id: Int64, _ reply: Bool) -> TiebaSearchResult {
+                    .init(id: id, threadID: thread.id, postID: id, forumName: forum.name,
+                          title: reply ? "测试回复命中" : "测试主题命中", text: "测试搜索样本",
+                          authorName: "搜索用户", isComment: reply, createdAt: nil)
+                }
+                let rows: [TiebaSearchResult] = request.onlyThread ? [result] :
+                    request.page == 1 ? [result, row(20_260_703, true)] :
+                    request.page == 2 ? [row(20_260_704, false)] : [row(20_260_705, true)]
+                return .init(page: .init(pageSize: 30, currentPage: request.page,
+                                         totalCount: request.onlyThread ? 1 : 4,
+                                         totalPage: request.onlyThread ? 1 : 3,
+                                         hasMore: !request.onlyThread && request.page < 3,
+                                         hasPrevious: request.page > 1), results: rows)
+            }
             return TiebaSearchPage(page: page, results: [result])
         }
         func fetchForumRecommendations() async throws -> [TiebaRecommendedForum] { [] }

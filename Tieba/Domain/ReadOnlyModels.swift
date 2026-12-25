@@ -131,6 +131,7 @@ struct TiebaReadOnlyThread: Identifiable, Equatable, Sendable {
     let updatedAt: Date?
     let isPinned: Bool
     let isGood: Bool
+    var authorID: Int64? = nil
 }
 
 struct TiebaPostPage: Equatable, Sendable {
@@ -178,6 +179,7 @@ struct TiebaComment: Identifiable, Equatable, Sendable {
 enum TiebaContentFragment: Equatable, Sendable {
     case text(String)
     case image(URL?)
+    case imageWithOriginal(preview: URL?, original: URL)
     case link(text: String, url: URL?)
     case emoji(String)
     case unknown
@@ -209,4 +211,26 @@ struct TiebaPersonalizedPostPage: Equatable, Sendable {
     let page: Int
     let threads: [ThreadSummary]
     let hasMore: Bool
+}
+
+
+/// An original exists only when the response explicitly identifies it.
+nonisolated struct ThreadGalleryImage: Equatable, Sendable {
+    let preview: URL
+    let original: URL?
+
+    static func from(_ fragment: TiebaContentFragment) -> Self? {
+        switch fragment {
+        case .image(let preview?): return .init(preview: preview, original: nil)
+        case .imageWithOriginal(let preview, let original):
+            return .init(preview: preview ?? original, original: original)
+        default: return nil
+        }
+    }
+
+    static func isTrustedOriginal(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
+              url.port == nil || url.port == 443, let host = url.host?.lowercased() else { return false }
+        return ["tiebapic.baidu.com", "imgsa.baidu.com", "imgsrc.baidu.com", "hiphotos.baidu.com"].contains(host)
+    }
 }

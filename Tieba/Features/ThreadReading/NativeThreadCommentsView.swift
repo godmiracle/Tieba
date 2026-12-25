@@ -63,11 +63,9 @@ private struct NativeThreadCommentRow: View {
     let comment: TiebaComment
     @State private var selectedImage: ImageSelection?
     private struct ImageSelection: Identifiable { let id: Int }
-    private var images: [URL] {
-        comment.fragments.compactMap {
-            guard case let .image(url?) = $0, url.scheme?.lowercased() == "https" else { return nil }
-            return url
-        }
+    private var images: [ThreadGalleryImage] {
+        comment.fragments.compactMap(ThreadGalleryImage.from)
+            .filter { $0.preview.scheme?.lowercased() == "https" }
     }
     var body: some View {
         let palette = readingThemeStore.theme.palette
@@ -80,10 +78,10 @@ private struct NativeThreadCommentRow: View {
                 case .text(let text), .emoji(let text), .link(let text, _):
                     Text(text).font(.body).foregroundStyle(palette.primaryText)
                         .textSelection(.enabled)
-                case .image(let url):
-                    if let url, let index = images.firstIndex(of: url) {
+                case .image, .imageWithOriginal:
+                    if let media = ThreadGalleryImage.from(fragment), let index = images.firstIndex(of: media) {
                         Button { selectedImage = .init(id: index) } label: {
-                            ThreadBoundedImage(url: url) { phase in
+                            ThreadBoundedImage(url: media.preview) { phase in
                                 switch phase {
                                 case .empty: ProgressView()
                                 case .success(let image): image.resizable().scaledToFit()
@@ -106,7 +104,7 @@ private struct NativeThreadCommentRow: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("thread-comment-\(comment.id)")
         .fullScreenCover(item: $selectedImage) { item in
-            ThreadImageGallery(urls: images, index: item.id)
+            ThreadImageGallery(images: images, index: item.id)
         }
     }
 }

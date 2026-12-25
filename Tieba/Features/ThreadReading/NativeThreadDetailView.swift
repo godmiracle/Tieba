@@ -250,11 +250,8 @@ private struct NativeThreadPostRow: View {
     let canOpenComments: Bool
     let openComments: () -> Void
     @State private var imageSelection: ThreadImageSelection?
-    private var imageURLs: [URL] {
-        post.fragments.compactMap { fragment in
-            if case let .image(url?) = fragment { return url }
-            return nil
-        }
+    private var galleryImages: [ThreadGalleryImage] {
+        post.fragments.compactMap(ThreadGalleryImage.from)
     }
 
     private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
@@ -279,9 +276,9 @@ private struct NativeThreadPostRow: View {
                     .textSelection(.enabled)
             }
 
-            ForEach(Array(imageURLs.enumerated()), id: \.offset) { index, url in
+            ForEach(Array(galleryImages.enumerated()), id: \.offset) { index, media in
                 Button { imageSelection = ThreadImageSelection(index: index) } label: {
-                    ThreadBoundedImage(url: url) { phase in
+                    ThreadBoundedImage(url: media.preview) { phase in
                         switch phase {
                         case .empty: ProgressView().tint(palette.accent)
                         case .success(let image): image.resizable().scaledToFit()
@@ -319,7 +316,7 @@ private struct NativeThreadPostRow: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("native-thread-post-floor-\(post.floor)")
         .fullScreenCover(item: $imageSelection) { item in
-            ThreadImageGallery(urls: imageURLs, index: item.index)
+            ThreadImageGallery(images: galleryImages, index: item.index)
         }
     }
 }
@@ -358,9 +355,12 @@ enum ThreadGalleryDragPolicy {
 }
 
 struct ThreadImageGallery: View {
-    let urls: [URL]
+    let images: [ThreadGalleryImage]
     @State var index: Int
     @Environment(\.dismiss) private var dismiss
+    @State private var actions = GalleryOriginalActionsModel()
+    @State private var actionTask: Task<Void, Never>?
+    private var urls: [URL] { images.map(\.preview) }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -375,7 +375,9 @@ struct ThreadImageGallery: View {
                         // The TabView may already have completed its own swipe.
                         guard index == offset, urls.indices.contains(target) else { return }
                         withAnimation(.easeInOut(duration: 0.22)) { index = target }
-                    }).tag(offset)
+                    }).contextMenu {
+                        originalMenu(for: offset)
+                    }.tag(offset)
                     .accessibilityHidden(index != offset)
                 }
             }.tabViewStyle(.page(indexDisplayMode: .never))
@@ -384,9 +386,69 @@ struct ThreadImageGallery: View {
                     .accessibilityIdentifier("thread-gallery-close")
                 Spacer()
                 Text("\(index + 1) / \(urls.count)").accessibilityIdentifier("thread-gallery-index")
+                Menu {
+                    originalMenu(for: index)
+                } label: {
+                    Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("图片更多操作")
+                .accessibilityIdentifier("thread-gallery-original-menu")
             }.foregroundStyle(.white).padding()
+            if actions.isBusy {
+                VStack(spacing: 12) {
+                    ProgressView().tint(.white)
+                    Text(actions.progress).foregroundStyle(.white)
+                    Button("取消") { actionTask?.cancel() }.frame(minHeight: 44)
+                }
+                .padding(20)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .frame(maxHeight: .infinity)
+            }
         }
+        .sheet(item: Binding(get: { actions.share }, set: { value in
+            if value == nil { actions.clearShare() }
+        })) { item in
+            GalleryOriginalShareView(item: item)
+        }
+        .alert("原图操作", isPresented: Binding(get: { actions.message != nil },
+                                               set: { if !$0 { actions.message = nil } })) {
+            Button("好") { actions.message = nil }
+        } message: {
+            Text(actions.message ?? "")
+        }
+        .onDisappear { actionTask?.cancel(); actions.clearShare() }
         .accessibilityAction(.escape) { dismiss() }
+    }
+
+    @ViewBuilder
+    private func originalMenu(for offset: Int) -> some View {
+        if images.indices.contains(offset), let original = images[offset].original {
+            Button("分享当前原图", systemImage: "square.and.arrow.up") {
+                start { await actions.prepareShare(original) }
+            }.disabled(actions.isBusy)
+            Button("保存当前原图", systemImage: "square.and.arrow.down") {
+                start { await actions.save([original]) }
+            }.disabled(actions.isBusy)
+        } else {
+            Button("当前图片没有可确认的原图", systemImage: "info.circle") {
+                actions.message = "服务端未提供可确认的原图链接，不会将预览图冒充原图。"
+            }
+        }
+        if images.count > 1 {
+            Button("保存全部原图", systemImage: "square.and.arrow.down.on.square") {
+                let originals = images.map(\.original)
+                start { await actions.save(originals) }
+            }
+            .disabled(actions.isBusy || !images.contains { $0.original != nil })
+        }
+    }
+
+    private func start(_ operation: @escaping @MainActor () async -> Void) {
+        guard !actions.isBusy, actionTask == nil else { return }
+        actionTask = Task {
+            await operation()
+            actionTask = nil
+        }
     }
 }
 
@@ -543,7 +605,8 @@ struct ThreadBoundedImage<Content: View>: View {
     }
     #if DEBUG
     private static func fixture(_ url: URL) -> UIImage? {
-        guard ProcessInfo.processInfo.arguments.contains("-ui-testing-gallery-pull"),
+        guard ProcessInfo.processInfo.arguments.contains("-ui-testing-gallery-pull") ||
+              ProcessInfo.processInfo.arguments.contains("-ui-testing-gallery-originals"),
               ProcessInfo.processInfo.arguments.contains("-ui-testing-fixtures"),
               url.host == "fixture.invalid", ["/tieba-gallery-1.png", "/tieba-gallery-2.png"].contains(url.path) else { return nil }
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 500))
