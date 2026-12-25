@@ -1290,7 +1290,8 @@ private extension ThreadSummary {
                   avatarURL: nil,
                   replyCount: Int(fields.firstVarint(for: 4) ?? 0),
                   agreeCount: Int(fields.firstVarint(for: 124) ?? 0),
-                  createdAt: Date(timeIntervalSince1970: TimeInterval(fields.firstVarint(for: 45) ?? 0)))
+                  createdAt: fields.firstVarint(for: 45).flatMap { TiebaReadingTime.date(fromUnixSeconds: TimeInterval($0)) },
+                  updatedAt: fields.firstVarint(for: 7).flatMap { TiebaReadingTime.date(fromUnixSeconds: TimeInterval($0)) })
     }
 }
 

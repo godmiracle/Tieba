@@ -502,12 +502,12 @@ private struct ThreadRow: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.primaryText)
 
-                Text("·")
-                    .foregroundStyle(palette.tertiaryText)
-
-                Text(thread.createdAt, style: .relative)
-                    .font(.caption)
-                    .foregroundStyle(palette.secondaryText)
+                if TiebaReadingTime.validDate(thread.createdAt) != nil {
+                    Text("·").foregroundStyle(palette.tertiaryText)
+                    TiebaTimestampText(date: thread.createdAt, kind: .publication)
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryText)
+                }
             }
 
             Text(thread.title)

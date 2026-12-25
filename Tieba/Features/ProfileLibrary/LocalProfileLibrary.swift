@@ -10,7 +10,7 @@ struct LocalThreadSnapshot: Codable, Hashable, Sendable {
     let avatarURL: URL?
     let replyCount: Int
     let agreeCount: Int
-    let createdAt: Date
+    let createdAt: Date?
 
     init(thread: ThreadSummary) {
         id = thread.id

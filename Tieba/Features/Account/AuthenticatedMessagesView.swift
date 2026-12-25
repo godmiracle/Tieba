@@ -172,7 +172,7 @@ private struct AuthenticatedMessageRow: View {
                 }
 
                 Spacer(minLength: 8)
-                Text(message.createdAt, style: .relative)
+                TiebaTimestampText(date: message.createdAt, kind: .message)
                     .font(.caption)
                     .foregroundStyle(palette.tertiaryText)
                     .lineLimit(1)

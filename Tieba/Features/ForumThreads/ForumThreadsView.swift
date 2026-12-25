@@ -198,7 +198,7 @@ struct ForumThreadsView: View {
                             accountGeneration: accountGeneration
                         )
                     } label: {
-                        ForumThreadRow(thread: thread)
+                        ForumThreadRow(thread: thread, category: category)
                     }
                     .accessibilityIdentifier("forum-thread-row-\(thread.id)")
                     .contextMenu { LocalFilterThreadMenu(thread: thread, origin: .forum) }
@@ -391,7 +391,7 @@ final class ForumThreadsModel {
             forumID: thread.forumID, title: thread.title, summary: thread.summary,
             authorName: thread.authorName, authorID: thread.authorID,
             avatarURL: nil, replyCount: thread.replyCount,
-            agreeCount: 0, createdAt: thread.updatedAt ?? thread.createdAt ?? .now
+            agreeCount: 0, createdAt: thread.createdAt, updatedAt: thread.updatedAt
         )
     }
 }
@@ -399,6 +399,7 @@ final class ForumThreadsModel {
 private struct ForumThreadRow: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
     let thread: ThreadSummary
+    let category: TiebaForumThreadCategory
 
     private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
 
@@ -417,6 +418,8 @@ private struct ForumThreadRow: View {
             HStack {
                 Text(thread.authorName)
                 Spacer()
+                TiebaTimestampText(date: category == .latestReply ? thread.updatedAt : thread.createdAt,
+                                   kind: category == .latestReply ? .latestReply : .publication)
                 Label(thread.replyCount.formatted(.number.notation(.compactName)), systemImage: "bubble.right")
             }
             .font(.caption)
