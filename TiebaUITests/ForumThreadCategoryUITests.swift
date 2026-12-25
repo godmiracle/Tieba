@@ -32,13 +32,17 @@ final class ForumThreadCategoryUITests: XCTestCase {
         XCTAssertTrue(sort.waitForExistence(timeout: 5)); sort.tap()
         let publish = app.buttons["forum-sort-latestPublished"]
         XCTAssertTrue(publish.waitForExistence(timeout: 5)); publish.tap()
-        XCTAssertTrue(row(20_261_201).waitForExistence(timeout: 5))
-        XCTAssertFalse(row(20_261_101).exists)
+        let publishedRow = row(20_261_201)
+        XCTAssertTrue(publishedRow.waitForExistence(timeout: 5) && publishedRow.isHittable)
+        // Cached offscreen Lists intentionally stay mounted so scrolling is restored.
+        // Verify the previously visible endpoint cannot be interacted with.
+        XCTAssertFalse(loadedLastRow.isHittable, "Inactive sort must not expose its old visible row.")
 
         let list = app.descendants(matching: .any)["forum-thread-list-latestPublished"].firstMatch
         list.swipeLeft()
-        XCTAssertTrue(row(20_261_301).waitForExistence(timeout: 8))
-        XCTAssertFalse(row(20_261_201).exists)
+        let featuredRow = row(20_261_301)
+        XCTAssertTrue(featuredRow.waitForExistence(timeout: 8) && featuredRow.isHittable)
+        XCTAssertFalse(publishedRow.isHittable, "Inactive published page must not receive taps.")
         let featuredList = app.descendants(matching: .any)["forum-thread-list-featured"].firstMatch
         featuredList.swipeRight()
         XCTAssertTrue(row(20_261_201).waitForExistence(timeout: 8))
