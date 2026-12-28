@@ -203,6 +203,8 @@ struct TiebaSearchResult: Identifiable, Equatable, Sendable {
     let authorName: String
     let isComment: Bool
     let createdAt: Date?
+    // 缺失 is_floor 的原始命中不应被标成主题或回复。
+    var classificationKnown: Bool = true
 }
 
 struct PersonalizedPostPageRequest: Equatable, Sendable {

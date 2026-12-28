@@ -7,7 +7,11 @@ struct TiebaReadOnlyResponseDecoder {
     func decodeForumInfo(from data: Data) throws -> TiebaForumInfo {
         let envelope = try jsonDecoder.decode(ForumInfoEnvelope.self, from: data)
         try envelope.throwIfNeeded()
-        return envelope.forum.domainModel
+        guard let forum = envelope.forum, forum.id > 0,
+              !forum.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw TiebaReadOnlyClientError.invalidResponse
+        }
+        return forum.domainModel
     }
 
     func decodeThreadPage(from data: Data) throws -> TiebaThreadPage {
@@ -55,7 +59,10 @@ struct TiebaReadOnlyResponseDecoder {
     func decodeSearchPage(from data: Data) throws -> TiebaSearchPage {
         let envelope = try jsonDecoder.decode(SearchEnvelope.self, from: data)
         try envelope.throwIfNeeded()
-        return TiebaSearchPage(page: envelope.page.domainModel, results: envelope.postList.map(\.domainModel))
+        guard let page = envelope.page, let postList = envelope.postList else {
+            throw TiebaReadOnlyClientError.invalidResponse
+        }
+        return TiebaSearchPage(page: page.domainModel, results: postList.map(\.domainModel))
     }
 
     func decodeForumRecommendations(from data: Data) throws -> [TiebaRecommendedForum] {
@@ -231,9 +238,9 @@ private func secureURL(_ value: String) -> URL? {
 }
 
 private struct ForumInfoEnvelope: Decodable {
-    let errorCode: Int
+    let errorCode: Int32
     let errorMessage: String
-    let forum: ForumPayload
+    let forum: ForumPayload?
 
     enum CodingKeys: String, CodingKey {
         case errorCode = "error_code"
@@ -241,9 +248,20 @@ private struct ForumInfoEnvelope: Decodable {
         case forum
     }
 
+    // 失败信封可能没有 forum；先保留服务器错误，不被缺失内容掩盖。
+    init(from decoder: Swift.Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        guard let raw = container.compatibleInteger(forKey: .errorCode), let code = Int32(exactly: raw) else {
+            throw TiebaReadOnlyClientError.invalidResponse
+        }
+        errorCode = code
+        errorMessage = container.compatibleString(forKey: .errorMessage) ?? ""
+        forum = code == 0 ? try container.decodeIfPresent(ForumPayload.self, forKey: .forum) : nil
+    }
+
     func throwIfNeeded() throws {
         guard errorCode == 0 else {
-            throw TiebaReadOnlyClientError.server(code: Int32(errorCode), message: errorMessage)
+            throw TiebaReadOnlyClientError.server(code: errorCode, message: errorMessage)
         }
     }
 
@@ -272,6 +290,20 @@ private struct ForumInfoEnvelope: Decodable {
             case managers
         }
 
+        init(from decoder: Swift.Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = container.compatibleInteger64(forKey: .id) ?? 0
+            name = container.compatibleString(forKey: .name) ?? ""
+            firstClass = container.compatibleString(forKey: .firstClass) ?? ""
+            secondClass = container.compatibleString(forKey: .secondClass) ?? ""
+            avatar = container.compatibleString(forKey: .avatar) ?? ""
+            slogan = container.compatibleString(forKey: .slogan) ?? ""
+            memberNum = max(0, container.compatibleInteger(forKey: .memberNum) ?? 0)
+            postNum = max(0, container.compatibleInteger(forKey: .postNum) ?? 0)
+            threadNum = max(0, container.compatibleInteger(forKey: .threadNum) ?? 0)
+            managers = try? container.decode([String].self, forKey: .managers)
+        }
+
         var domainModel: TiebaForumInfo {
             TiebaForumInfo(
                 id: id,
@@ -290,10 +322,10 @@ private struct ForumInfoEnvelope: Decodable {
 }
 
 private struct SearchEnvelope: Decodable {
-    let errorCode: Int
+    let errorCode: Int32
     let errorMessage: String
-    let page: PagePayload
-    let postList: [SearchPayload]
+    let page: PagePayload?
+    let postList: [SearchPayload]?
 
     enum CodingKeys: String, CodingKey {
         case errorCode = "error_code"
@@ -302,9 +334,21 @@ private struct SearchEnvelope: Decodable {
         case postList = "post_list"
     }
 
+    // 缺失分页/结果不是成功空列表；错误码优先于可选内容。
+    init(from decoder: Swift.Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        guard let raw = container.compatibleInteger(forKey: .errorCode), let code = Int32(exactly: raw) else {
+            throw TiebaReadOnlyClientError.invalidResponse
+        }
+        errorCode = code
+        errorMessage = container.compatibleString(forKey: .errorMessage) ?? ""
+        page = code == 0 ? try container.decodeIfPresent(PagePayload.self, forKey: .page) : nil
+        postList = code == 0 ? try container.decodeIfPresent([SearchPayload].self, forKey: .postList) : nil
+    }
+
     func throwIfNeeded() throws {
         guard errorCode == 0 else {
-            throw TiebaReadOnlyClientError.server(code: Int32(errorCode), message: errorMessage)
+            throw TiebaReadOnlyClientError.server(code: errorCode, message: errorMessage)
         }
     }
 
@@ -354,7 +398,7 @@ private struct SearchEnvelope: Decodable {
         let threadID: Int64
         let postID: Int64
         let author: AuthorPayload
-        let isFloor: Int
+        let isFloor: Int?
         let time: TimeInterval
 
         enum CodingKeys: String, CodingKey {
@@ -376,7 +420,7 @@ private struct SearchEnvelope: Decodable {
             threadID = container.compatibleInteger64(forKey: .threadID) ?? 0
             postID = container.compatibleInteger64(forKey: .postID) ?? 0
             author = (try? container.decode(AuthorPayload.self, forKey: .author)) ?? AuthorPayload(nameShow: "")
-            isFloor = container.compatibleInteger(forKey: .isFloor) ?? 0
+            isFloor = container.compatibleInteger(forKey: .isFloor)
             time = container.compatibleTimeInterval(forKey: .time) ?? 0
         }
 
@@ -389,8 +433,9 @@ private struct SearchEnvelope: Decodable {
                 title: title,
                 text: content,
                 authorName: author.nameShow,
-                isComment: isFloor != 0,
-                createdAt: time > 0 ? Date(timeIntervalSince1970: time) : nil
+                isComment: isFloor == 1,
+                createdAt: time > 0 ? Date(timeIntervalSince1970: time) : nil,
+                classificationKnown: isFloor == 0 || isFloor == 1
             )
         }
     }
@@ -420,7 +465,8 @@ private extension KeyedDecodingContainer {
         if let value = try? decode(Int.self, forKey: key) { return String(value) }
         if let value = try? decode(Int64.self, forKey: key) { return String(value) }
         if let value = try? decode(Double.self, forKey: key), value.isFinite {
-            return value.rounded() == value ? String(Int64(value)) : String(value)
+            if let integer = Int64(exactly: value) { return String(integer) }
+            return String(value)
         }
         return nil
     }
@@ -430,7 +476,7 @@ private extension KeyedDecodingContainer {
         if let value = try? decode(Int.self, forKey: key) { return value }
         if let value = try? decode(String.self, forKey: key), let parsed = Int(value) { return parsed }
         if let value = try? decode(Double.self, forKey: key), value.isFinite {
-            return Int(value)
+            return Int(exactly: value)
         }
         return nil
     }
@@ -440,7 +486,7 @@ private extension KeyedDecodingContainer {
         if let value = try? decode(Int64.self, forKey: key) { return value }
         if let value = try? decode(String.self, forKey: key), let parsed = Int64(value) { return parsed }
         if let value = try? decode(Double.self, forKey: key), value.isFinite {
-            return Int64(value)
+            return Int64(exactly: value)
         }
         return nil
     }

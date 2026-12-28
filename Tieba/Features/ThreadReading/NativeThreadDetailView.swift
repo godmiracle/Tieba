@@ -13,6 +13,8 @@ struct NativeThreadDetailView: View {
     private let loginModel: AccountLoginModel?
     private let favoritesModel: AuthenticatedFavoritesModel?
     private let accountGeneration: Int?
+    private let initialSearchPostID: Int64?
+    @State private var didHandleSearchAnchor = false
     @State private var favoriteError: String?
     @State private var isShowingScrollToTop = false
     @State private var selectedComments: NativeThreadCommentsModel?
@@ -34,7 +36,8 @@ struct NativeThreadDetailView: View {
         service: any TiebaReadOnlyServing,
         loginModel: AccountLoginModel? = nil,
         favoritesModel: AuthenticatedFavoritesModel? = nil,
-        accountGeneration: Int? = nil
+        accountGeneration: Int? = nil,
+        initialSearchPostID: Int64? = nil
     ) {
         _model = State(initialValue: NativeThreadDetailModel(thread: thread, service: service,
                                                             positionStore: .appStore()))
@@ -42,6 +45,7 @@ struct NativeThreadDetailView: View {
         self.loginModel = loginModel
         self.favoritesModel = favoritesModel
         self.accountGeneration = accountGeneration
+        self.initialSearchPostID = initialSearchPostID
     }
 
     init(model: NativeThreadDetailModel, library: LocalProfileLibraryModel,
@@ -52,6 +56,7 @@ struct NativeThreadDetailView: View {
         self.loginModel = loginModel
         self.favoritesModel = favoritesModel
         self.accountGeneration = accountGeneration
+        self.initialSearchPostID = nil
     }
 
     var body: some View {
@@ -213,6 +218,11 @@ struct NativeThreadDetailView: View {
         ScrollViewReader { proxy in
             ZStack(alignment: .bottomTrailing) {
                 List {
+                    if let target = initialSearchPostID, !model.posts.contains(where: { $0.id == target }) {
+                        Text("命中回复尚未在已加载楼层中找到，当前显示原帖。")
+                            .font(.footnote).foregroundStyle(theme.palette.secondaryText)
+                            .accessibilityIdentifier("search-reply-anchor-not-loaded")
+                    }
                     if model.startsAfterFirstPage {
                         Button("已定位上次页 · 返回帖子首页", systemImage: "arrow.up.to.line") {
                             Task { await model.reload() }
@@ -284,6 +294,16 @@ struct NativeThreadDetailView: View {
                             .background(theme.palette.pageBackground)
                             .accessibilityIdentifier("thread-reading-position-error")
                     }
+                }
+                .task {
+                    guard !didHandleSearchAnchor, let target = initialSearchPostID else { return }
+                    didHandleSearchAnchor = true
+                    // Only locate a known floor in the already loaded page. No guessed pagination.
+                    guard model.posts.contains(where: { $0.id == target }) else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    model.invalidateAutomaticCapture()
+                    proxy.scrollTo(target, anchor: .top)
                 }
                 .onChange(of: resumeScrollTarget) { _, target in
                     if let target {

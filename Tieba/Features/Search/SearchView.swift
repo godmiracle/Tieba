@@ -27,8 +27,8 @@ enum SearchCategory: String, CaseIterable, Identifiable, Codable, Sendable {
     func includes(_ item: TiebaSearchResult) -> Bool {
         switch self {
         case .all: true
-        case .topics: !item.isComment
-        case .replies: item.isComment
+        case .topics: item.classificationKnown && !item.isComment
+        case .replies: item.classificationKnown && item.isComment
         }
     }
     func adjacent(_ direction: HomeSwipeDirection) -> Self? {
@@ -58,11 +58,66 @@ struct SearchSubmission: Hashable, Codable, Sendable {
     }
 
     var title: String {
-        mode == .forum ? "已提交：\(query)" : "已提交：\(forumName)吧 · \(query) · \(category.title)"
+        mode == .forum ? "已提交：\(query)" : "已提交：\(forumName.isEmpty ? "本机历史" : SearchPresentation.forumTitle(forumName)) · \(query) · \(category.title)"
     }
 
     func hasSameScope(as other: Self) -> Bool {
         mode == other.mode && forumName == other.forumName && query == other.query
+    }
+}
+
+/// Reference-inspired search presentation; only locally known data and the
+/// existing exact-forum lookup are promoted to native results.
+enum SearchPresentation {
+    static let officialSearch = URL(string: "https://tieba.baidu.com/mo/q/searchpage?page=index")!
+
+    static func forumName(_ input: String, knownNames: [String] = []) -> String {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let known = knownNames.first(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) {
+            return known
+        }
+        // User-entered display names often contain the conventional suffix.
+        // An actual saved canonical name always takes precedence.
+        if value.count > 1, value.hasSuffix("吧") {
+            let bare = String(value.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            return knownNames.first(where: { $0.caseInsensitiveCompare(bare) == .orderedSame }) ?? bare
+        }
+        return value
+    }
+
+    static func forumTitle(_ name: String) -> String {
+        name.hasSuffix("吧") ? name : name + "吧"
+    }
+
+    static func plainText(_ source: String) -> String {
+        // Remove only recognized search highlighting markup, not arbitrary
+        // angle-bracket text (for example Swift generic syntax).
+        var value = source.replacingOccurrences(
+            of: "(?i)</?(?:em|strong|b|font|span)(?:\\s+[^>]*?)?>", with: "", options: .regularExpression)
+        value = value.replacingOccurrences(of: "(?i)<br\\s*/?>", with: "\n", options: .regularExpression)
+        for (entity, literal) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&nbsp;", " "), ("&amp;", "&")] {
+            value = value.replacingOccurrences(of: entity, with: literal)
+        }
+        return value
+    }
+
+    static func highlighted(_ source: String, keyword: String, color: Color) -> AttributedString {
+        let text = plainText(source)
+        guard !keyword.isEmpty else { return AttributedString(text) }
+        var result = AttributedString()
+        var start = text.startIndex
+        while start < text.endIndex,
+              let match = text.range(of: keyword, options: [.caseInsensitive, .diacriticInsensitive],
+                                     range: start..<text.endIndex) {
+            guard match.lowerBound < match.upperBound else { break }
+            result += AttributedString(String(text[start..<match.lowerBound]))
+            var emphasis = AttributedString(String(text[match]))
+            emphasis.foregroundColor = color
+            result += emphasis
+            start = match.upperBound
+        }
+        result += AttributedString(String(text[start...]))
+        return result
     }
 }
 
@@ -108,6 +163,7 @@ final class SearchModel {
     private(set) var submitted: SearchSubmission?
     private(set) var forum: TiebaForumInfo?
     private(set) var results: [TiebaSearchResult] = []
+    private(set) var localThreads: [ThreadSummary] = []
     private(set) var state: FeedLoadState = .idle
     private(set) var isLoadingMore = false
     private(set) var isRefreshing = false
@@ -134,21 +190,25 @@ final class SearchModel {
     @ObservationIgnored private var rawIDs = Set<Int64>()
     private let historyStore: any SearchHistoryStoring
     private let service: any TiebaReadOnlyServing
+    private let initialScopeName: String
+    private let localRecords: () -> [LocalBrowsingRecord]
     @ObservationIgnored private var requestToken = UUID()
     @ObservationIgnored private var activeTask: Task<Void, Never>?
 
     init(service: any TiebaReadOnlyServing, initialForumName: String? = nil,
-         historyStore: (any SearchHistoryStoring)? = nil) {
+         historyStore: (any SearchHistoryStoring)? = nil,
+         localRecords: @escaping () -> [LocalBrowsingRecord] = { [] }) {
         let historyStore = historyStore ?? LocalSearchHistoryStore()
         self.service = service
         self.historyStore = historyStore
+        self.localRecords = localRecords
         let normalizedForumName = Self.normalized(initialForumName ?? "")
+        self.initialScopeName = normalizedForumName
         self.forumName = normalizedForumName
         self.mode = normalizedForumName.isEmpty ? .forum : .posts
         var seen = Set<SearchSubmission>()
         history = Array(historyStore.load().filter {
             !$0.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && ($0.mode == .forum || !$0.forumName.isEmpty)
             && seen.insert($0).inserted
         }.prefix(30))
     }
@@ -156,10 +216,24 @@ final class SearchModel {
     private var draft: SearchSubmission? {
         let term = Self.normalized(query)
         guard !term.isEmpty else { return nil }
-        let scope = mode == .posts ? Self.normalized(forumName) : ""
-        guard mode != .posts || !scope.isEmpty else { return nil }
-        return .init(mode: mode, forumName: scope, query: term, category: mode == .posts ? category : .all)
+        let scope = mode == .posts ? SearchPresentation.forumName(forumName, knownNames: knownForumNames) : ""
+        return .init(mode: mode, forumName: scope, query: term, category: mode == .posts && !scope.isEmpty ? category : .all)
     }
+
+    private var knownForumNames: [String] {
+        [initialScopeName] + localRecords().map(\.snapshot.forumName) + history.filter { $0.mode == .posts }.map(\.forumName)
+    }
+
+    var localForumMatches: [String] {
+        let term = SearchPresentation.forumName(query, knownNames: knownForumNames)
+        guard mode == .forum, !term.isEmpty else { return [] }
+        var seen = Set<String>()
+        return Array(knownForumNames.filter {
+            !$0.isEmpty && $0.localizedStandardContains(term) && seen.insert($0.lowercased()).inserted
+        }.prefix(6))
+    }
+
+    var isLocalGlobalSearch: Bool { submitted?.mode == .posts && submitted?.forumName.isEmpty == true }
 
     var canSubmit: Bool { draft != nil }
     var draftDiffersFromSubmitted: Bool { submitted != nil && submitted != draft }
@@ -174,7 +248,7 @@ final class SearchModel {
             return
         }
         query = selection.query
-        if selection.mode == .posts { forumName = selection.forumName }
+        // Preserve the user's draft label; the immutable submission contains canonical scope.
         if submitted?.hasSameScope(as: selection) != true { cachedCategories.removeAll() }
         recordHistory(selection)
         await start(selection, preserve: selection == submitted && (state == .loaded || state == .empty))
@@ -200,7 +274,8 @@ final class SearchModel {
     }
 
     func selectCategory(_ next: SearchCategory) async {
-        guard mode == .posts, next != category else { return }
+        guard mode == .posts, !forumName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              submitted?.forumName.isEmpty != true, next != category else { return }
         category = next
         guard let previous = submitted, previous.mode == .posts else { return }
         if state == .loaded || state == .empty || currentPage > 0 {
@@ -286,11 +361,29 @@ final class SearchModel {
         do {
             switch selection.mode {
             case .forum:
-                let response = try await service.fetchForumInfo(.init(forumName: selection.query))
+                let canonical = SearchPresentation.forumName(selection.query, knownNames: knownForumNames)
+                let response = try await service.fetchForumInfo(.init(forumName: canonical))
                 guard owns(token) else { return }
+                guard response.id > 0, !response.name.isEmpty else {
+                    recordInitialFailure("未能确认贴吧名称，请重试。", preserve: preserve)
+                    return
+                }
                 forum = response
                 state = .loaded
             case .posts:
+                if selection.forumName.isEmpty {
+                    // The available service has a proven in-forum search contract,
+                    // not a global one. Search the device's history without a request.
+                    var seen = Set<Int64>()
+                    localThreads = localRecords().map(\.snapshot.threadSummary).filter {
+                        $0.id > 0 && [$0.title, $0.summary, $0.forumName, $0.authorName]
+                            .contains { $0.localizedStandardContains(selection.query) } && seen.insert($0.id).inserted
+                    }
+                    currentPage = 1
+                    hasMore = false
+                    state = .loaded
+                    return
+                }
                 let response = try await service.search(selection.postRequest(page: 1))
                 guard owns(token) else { return }
                 guard response.page.currentPage == 1 || response.page.currentPage == 0 else {
@@ -298,6 +391,10 @@ final class SearchModel {
                     return
                 }
                 let raw = Self.uniqueResults(response.results)
+                if !response.results.isEmpty && raw.isEmpty {
+                    recordInitialFailure("搜索结果缺少有效标识，暂不能打开。", preserve: preserve)
+                    return
+                }
                 rawIDs = Set(raw.map(\.id))
                 results = raw.filter(selection.category.includes)
                 currentPage = 1
@@ -360,8 +457,8 @@ final class SearchModel {
     }
 
     func threadSummary(for result: TiebaSearchResult) -> ThreadSummary {
-        let title = result.title.isEmpty ? result.text : result.title
-        let summary = result.title.isEmpty ? "" : result.text
+        let title = SearchPresentation.plainText(result.title.isEmpty ? result.text : result.title)
+        let summary = result.title.isEmpty ? "" : SearchPresentation.plainText(result.text)
         return ThreadSummary(
             id: result.threadID,
             forumName: result.forumName.isEmpty ? (submitted?.forumName ?? "") : result.forumName,
@@ -370,8 +467,8 @@ final class SearchModel {
             authorName: result.authorName.isEmpty ? "匿名用户" : result.authorName,
             avatarURL: nil,
             replyCount: 0,
-            agreeCount: 0,
-            createdAt: result.isComment ? nil : result.createdAt
+            agreeCount: nil,
+            createdAt: result.classificationKnown && !result.isComment ? result.createdAt : nil
         )
     }
 
@@ -382,6 +479,7 @@ final class SearchModel {
     private func resetResults(state: FeedLoadState) {
         forum = nil
         results = []
+        localThreads = []
         rawIDs = []
         self.state = state
         isLoadingMore = false
@@ -411,6 +509,7 @@ final class SearchModel {
 @MainActor
 struct SearchView: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
+    @Environment(\.localFilterStore) private var localFilterStore
     @State private var model: SearchModel
     @FocusState private var focusedField: SearchField?
     @State private var focusedInitially = false
@@ -438,7 +537,8 @@ struct SearchView: View {
         #else
         let historyStore = LocalSearchHistoryStore(defaults: .standard)
         #endif
-        _model = State(initialValue: SearchModel(service: service, initialForumName: initialForumName, historyStore: historyStore))
+        _model = State(initialValue: SearchModel(service: service, initialForumName: initialForumName, historyStore: historyStore,
+            localRecords: { library.browsingRecords }))
         self.library = library
         self.detailService = detailService
         self.loginModel = loginModel
@@ -450,38 +550,11 @@ struct SearchView: View {
         @Bindable var model = model
 
         VStack(spacing: 0) {
-            Picker("搜索范围", selection: $model.mode) {
-                ForEach(SearchMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("search-kind")
-            .padding(.horizontal)
-            .padding(.top, 10)
-            .padding(.bottom, 8)
-
-            if model.mode == .posts {
-                HStack(spacing: 10) {
-                    Image(systemName: "building.2")
-                        .foregroundStyle(theme.palette.secondaryText)
-                    TextField("输入贴吧名称", text: $model.forumName)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("search-forum-name")
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(theme.palette.surface, in: .rect(cornerRadius: 14))
-                .padding(.horizontal)
-                .padding(.bottom, 8)
-            }
-
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(theme.palette.secondaryText)
                 TextField(
-                    model.mode == .forum ? "输入贴吧名称" : "输入帖子关键词",
+                    model.mode == .forum ? "搜索贴吧名称" : "搜索帖子或回复",
                     text: $model.query
                 )
                 .textInputAutocapitalization(.never)
@@ -498,6 +571,7 @@ struct SearchView: View {
                         model.query = ""
                     }
                     .labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44)
                     .foregroundStyle(theme.palette.tertiaryText)
                     .accessibilityIdentifier("search-clear-query")
                 }
@@ -506,15 +580,43 @@ struct SearchView: View {
                     focusedField = nil
                     Task { await model.submit() }
                 }
-                .labelStyle(.iconOnly)
+                .labelStyle(.titleOnly)
+                .frame(minWidth: 44, minHeight: 44)
                 .disabled(!model.canSubmitNow)
                 .accessibilityIdentifier("search-submit")
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .frame(minHeight: 44)
             .background(theme.palette.surface, in: .rect(cornerRadius: 14))
             .padding(.horizontal)
+            .padding(.vertical, 6)
+
+            Picker("搜索范围", selection: $model.mode) {
+                ForEach(SearchMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("search-kind")
+            .padding(.horizontal)
+            .padding(.top, 10)
             .padding(.bottom, 8)
+
+            if model.mode == .posts {
+                HStack(spacing: 10) {
+                    Image(systemName: "building.2")
+                        .foregroundStyle(theme.palette.secondaryText)
+                    TextField("指定贴吧（留空搜索本机历史）", text: $model.forumName)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("search-forum-name")
+                }
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .background(theme.palette.surface, in: .rect(cornerRadius: 14))
+                .padding(.horizontal)
+                .padding(.bottom, 8)
+            }
 
             if model.draftDiffersFromSubmitted, let submitted = model.submitted {
                 VStack(alignment: .leading, spacing: 4) {
@@ -527,7 +629,8 @@ struct SearchView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("search-submitted-context")
             }
-            if model.mode == .posts {
+            if model.mode == .posts && !model.forumName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !model.isLocalGlobalSearch {
                 Picker("帖子类型", selection: Binding(get: { model.category }, set: { category in
                     Task { await model.selectCategory(category) }
                 })) {
@@ -544,6 +647,7 @@ struct SearchView: View {
                         .accessibilityIdentifier("search-local-reply-filter")
                 }
             }
+            Divider()
             content
                 .contentShape(Rectangle())
                 .gesture(HomeChannelPanGesture(enabled: model.mode == .posts && model.submitted != nil) { direction in
@@ -576,11 +680,18 @@ struct SearchView: View {
     private var content: some View {
         switch model.state {
         case .idle:
-            if model.history.isEmpty {
+            if !model.localForumMatches.isEmpty {
+                List {
+                    localForumSuggestions
+                    officialSearchLink
+                }
+                .listStyle(.plain)
+                .readingListAppearance(theme)
+            } else if model.history.isEmpty {
                 ContentUnavailableView(
                     model.mode == .forum ? "搜索贴吧" : "搜索帖子",
                     systemImage: "magnifyingglass",
-                    description: Text(model.mode == .forum ? "输入贴吧名称后开始搜索。" : "输入贴吧名称和关键词后开始搜索。")
+                    description: Text(model.mode == .forum ? "输入贴吧名称（可带吧字）后开始搜索。" : "指定贴吧可搜索吧内帖子；留空仅检索本机已浏览记录。")
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else { historyContent }
@@ -598,6 +709,7 @@ struct SearchView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(model.submitted == nil && !model.canSubmit)
+                officialSearchLink
             }
         case .empty:
             VStack {
@@ -608,6 +720,7 @@ struct SearchView: View {
                 )
                 searchStatus
                 paginationControls
+                officialSearchLink
                 if model.submitted != nil && !model.isLoadingMore && !model.isRefreshing {
                     Button("刷新结果") { Task { await model.refresh() } }
                 }
@@ -615,10 +728,68 @@ struct SearchView: View {
         case .loaded:
             if model.submitted?.mode == .forum {
                 forumResult
+            } else if model.isLocalGlobalSearch {
+                localPostResults
             } else {
                 postResults
             }
         }
+    }
+
+    private var officialSearchLink: some View {
+        Link(destination: SearchPresentation.officialSearch) {
+            Label("在百度贴吧官网搜索", systemImage: "safari")
+                .frame(minHeight: 44)
+        }
+        .accessibilityIdentifier("search-official-web")
+    }
+
+    @ViewBuilder private var localForumSuggestions: some View {
+        Section("本机记录中的贴吧") {
+            ForEach(model.localForumMatches, id: \.self) { name in
+                Button {
+                    model.query = name
+                    focusedField = nil
+                    Task { await model.submit() }
+                } label: {
+                    Label(SearchPresentation.forumTitle(name), systemImage: "clock")
+                }
+                .accessibilityIdentifier("search-local-forum-\(name)")
+            }
+        }
+    }
+
+    private var localPostResults: some View {
+        List {
+            Section("本机历史 · 并非全站服务器搜索") {
+                if localFilterStore.visibleThreads(model.localThreads).isEmpty {
+                    Text("本机没有匹配的已浏览帖子。").foregroundStyle(theme.palette.secondaryText)
+                }
+                ForEach(localFilterStore.visibleThreads(model.localThreads)) { thread in
+                    NavigationLink {
+                        NativeThreadDetailView(thread: thread, library: library, service: detailService,
+                            loginModel: loginModel, favoritesModel: favoritesModel, accountGeneration: accountGeneration)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(SearchPresentation.forumTitle(thread.forumName)).font(.caption).foregroundStyle(theme.palette.secondaryText)
+                            Text(SearchPresentation.highlighted(thread.title, keyword: model.submitted?.query ?? "", color: theme.palette.accent))
+                                .font(.headline)
+                            if !thread.summary.isEmpty { Text(thread.summary).font(.subheadline).lineLimit(3) }
+                        }
+                    }
+                    .accessibilityIdentifier("search-local-thread-\(thread.id)")
+                }
+            }
+            Section("全站搜索") {
+                Text("当前原生接口只确认支持吧内帖子搜索。可指定贴吧，或在官网查找全部内容。")
+                    .font(.footnote).foregroundStyle(theme.palette.secondaryText)
+                officialSearchLink
+            }
+        }
+        .listStyle(.plain)
+        .readingListAppearance(theme)
+        .accessibilityIdentifier("search-global-local-results")
+        .refreshable { await model.refresh() }
     }
 
     private var historyContent: some View {
@@ -632,7 +803,7 @@ struct SearchView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(entry.query).foregroundStyle(theme.palette.primaryText)
-                                Text(entry.mode == .forum ? "贴吧" : "\(entry.forumName)吧 · \(entry.category.title)")
+                                Text(entry.mode == .forum ? "贴吧" : "\(entry.forumName.isEmpty ? "本机历史" : SearchPresentation.forumTitle(entry.forumName)) · \(entry.category.title)")
                                     .font(.caption).foregroundStyle(theme.palette.secondaryText)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -683,6 +854,7 @@ struct SearchView: View {
                     }
                     .accessibilityIdentifier("search-forum-result-\(forum.id)")
                 }
+                officialSearchLink
             }
             .listStyle(.plain)
             .readingListAppearance(theme)
@@ -703,14 +875,15 @@ struct SearchView: View {
                                 service: detailService,
                                 loginModel: loginModel,
                                 favoritesModel: favoritesModel,
-                                accountGeneration: accountGeneration
+                                accountGeneration: accountGeneration,
+                                initialSearchPostID: result.classificationKnown && result.isComment && result.postID > 0 ? result.postID : nil
                             )
                         } label: {
-                            SearchResultRow(result: result)
+                            SearchResultRow(result: result, keyword: model.submitted?.query ?? "")
                         }
                         .accessibilityIdentifier("search-result-\(result.id)")
                     } else {
-                        SearchResultRow(result: result)
+                        SearchResultRow(result: result, keyword: model.submitted?.query ?? "")
                             .accessibilityIdentifier("search-result-\(result.id)")
                     }
                 }
@@ -788,7 +961,7 @@ private struct ForumSearchResultRow: View {
             .clipShape(.rect(cornerRadius: 14))
 
             VStack(alignment: .leading, spacing: 5) {
-                Text(forum.name + "吧")
+                Text(SearchPresentation.forumTitle(forum.name))
                     .font(.headline)
                     .foregroundStyle(palette.primaryText)
                 if !forum.slogan.isEmpty {
@@ -797,9 +970,13 @@ private struct ForumSearchResultRow: View {
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(2)
                 }
-                Text("\(forum.memberCount.formatted(.number.notation(.compactName))) 人关注 · \(forum.threadCount.formatted(.number.notation(.compactName))) 个主题")
+                if forum.memberCount > 0 || forum.threadCount > 0 {
+                    Text([forum.memberCount > 0 ? "\(forum.memberCount.formatted(.number.notation(.compactName))) 人关注" : nil,
+                          forum.threadCount > 0 ? "\(forum.threadCount.formatted(.number.notation(.compactName))) 个主题" : nil]
+                        .compactMap { $0 }.joined(separator: " · "))
                     .font(.caption)
                     .foregroundStyle(palette.tertiaryText)
+                }
             }
         }
         .padding(.vertical, 4)
@@ -809,31 +986,32 @@ private struct ForumSearchResultRow: View {
 private struct SearchResultRow: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
     let result: TiebaSearchResult
+    let keyword: String
 
     private var palette: ReadingThemePalette { readingThemeStore.theme.palette }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
-                Text(result.forumName.isEmpty ? "贴吧" : result.forumName + "吧")
+                Text(result.forumName.isEmpty ? "贴吧" : SearchPresentation.forumTitle(result.forumName))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.primaryText)
-                Text(result.isComment ? "回复" : "主题")
+                Text(result.classificationKnown ? (result.isComment ? "回复" : "主题") : "帖子")
                     .font(.caption)
                     .foregroundStyle(palette.accent)
                 Spacer()
-                TiebaTimestampText(date: result.createdAt, kind: result.isComment ? .reply : .publication)
+                TiebaTimestampText(date: result.classificationKnown ? result.createdAt : nil, kind: result.isComment ? .reply : .publication)
                     .font(.caption)
                     .foregroundStyle(palette.tertiaryText)
             }
 
-            Text(result.title.isEmpty ? result.text : result.title)
+            Text(SearchPresentation.highlighted(result.title.isEmpty ? result.text : result.title, keyword: keyword, color: palette.accent))
                 .font(.headline)
                 .foregroundStyle(palette.primaryText)
                 .lineLimit(3)
 
             if !result.text.isEmpty, result.text != result.title {
-                Text(result.text)
+                Text(SearchPresentation.highlighted(result.text, keyword: keyword, color: palette.accent))
                     .font(.subheadline)
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(3)
