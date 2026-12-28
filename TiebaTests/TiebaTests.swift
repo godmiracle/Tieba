@@ -1642,6 +1642,33 @@ struct TiebaReadOnlyServiceTests {
     }
 
     @Test
+    func searchErrorsAndSparseForumMetadataAreDecodedWithoutInventingResults() throws {
+        let decoder = TiebaReadOnlyResponseDecoder()
+        let error = Data(#"{"error_code":"5","error_msg":"暂不可用"}"#.utf8)
+        #expect(throws: TiebaReadOnlyClientError.server(code: 5, message: "暂不可用")) {
+            _ = try decoder.decodeSearchPage(from: error)
+        }
+        #expect(throws: TiebaReadOnlyClientError.server(code: 5, message: "暂不可用")) {
+            _ = try decoder.decodeForumInfo(from: error)
+        }
+        let forum = try decoder.decodeForumInfo(from: Data(#"{"error_code":"0","forum":{"id":"13","name":"iphone","member_num":"32"}}"#.utf8))
+        #expect(forum.id == 13 && forum.name == "iphone" && forum.memberCount == 32)
+        #expect(throws: TiebaReadOnlyClientError.invalidResponse) {
+            _ = try decoder.decodeSearchPage(from: Data(#"{"error_code":0}"#.utf8))
+        }
+        #expect(throws: TiebaReadOnlyClientError.invalidResponse) {
+            _ = try decoder.decodeForumInfo(from: Data(#"{"error_code":0,"forum":{"id":0,"name":""}}"#.utf8))
+        }
+        let unknown = try decoder.decodeSearchPage(from: Data(#"{"error_code":"0","page":{"current_page":"1","has_more":"0"},"post_list":[{"tid":"123","pid":"456","title":"主题","time":"1700000000"}]}"#.utf8))
+        #expect(unknown.results[0].classificationKnown == false)
+        #expect(SearchCategory.all.includes(unknown.results[0]))
+        #expect(!SearchCategory.topics.includes(unknown.results[0]))
+        #expect(!SearchCategory.replies.includes(unknown.results[0]))
+        let overflow = try decoder.decodeSearchPage(from: Data(#"{"error_code":0,"page":{"current_page":1,"total_count":1e30},"post_list":[{"tid":1e30,"pid":42,"title":"边界"}]}"#.utf8))
+        #expect(overflow.results[0].threadID == 0)
+    }
+
+    @Test
     func protobufServerErrorIsPreserved() throws {
         let data = ProtoFixture.message(1, ProtoFixture.concat(
             ProtoFixture.varint(1, 5),
@@ -1693,6 +1720,36 @@ struct SearchModelTests {
         #expect(model.state == .failed("请输入搜索内容。"))
         #expect(model.forum == nil)
         #expect(model.results.isEmpty)
+    }
+
+    @Test
+    func forumDisplayNamesAndSearchHighlightsAreSafe() {
+        #expect(SearchPresentation.forumName(" iPhone吧 ") == "iPhone")
+        #expect(SearchPresentation.forumName("吧吧", knownNames: ["吧吧"]) == "吧吧")
+        #expect(SearchPresentation.forumTitle("iPhone吧") == "iPhone吧")
+        #expect(SearchPresentation.plainText("<em>Swift</em> &amp; Array<T><br>回复") == "Swift & Array<T>\n回复")
+    }
+
+    @Test
+    func globalPostSearchUsesOnlyDeviceHistoryAndPersistsHistory() async {
+        let service = ControlledSearchService()
+        let summary = ThreadSummary(id: 987, forumName: "iPhone", title: "手机测试", summary: "屏幕",
+                                    authorName: "用户", avatarURL: nil, replyCount: 2,
+                                    agreeCount: nil, createdAt: nil)
+        let record = LocalBrowsingRecord(snapshot: LocalThreadSnapshot(thread: summary), lastViewedAt: .now)
+        let store = LocalSearchHistoryStore()
+        let model = SearchModel(service: service, historyStore: store, localRecords: { [record] })
+        model.query = "iphone"
+        #expect(model.localForumMatches == ["iPhone"])
+        model.mode = .posts
+        model.query = "屏幕"
+        await model.submit()
+        #expect(model.state == .loaded && model.isLocalGlobalSearch)
+        #expect(model.localThreads.map(\.id) == [987])
+        #expect(service.postRequests.isEmpty && !model.hasMore)
+        #expect(model.history.count == 1 && model.history[0].forumName.isEmpty)
+        let restored = SearchModel(service: service, historyStore: store)
+        #expect(restored.history.first == model.history.first)
     }
 
     @Test

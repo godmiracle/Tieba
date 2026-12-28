@@ -254,6 +254,33 @@ final class TiebaUITests: XCTestCase {
     }
 
     @MainActor
+    func testSearchExplicitGlobalFallbackAndScopedResults() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-search-categories"])
+        let entry = app.descendants(matching: .any)["home-search-entry"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        entry.tap()
+        let query = app.textFields["search-query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 5))
+        query.tap()
+        query.typeText("fixture")
+        app.buttons["search-submit"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["search-forum-result-1"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["search-clear-query"].tap()
+        app.segmentedControls["search-kind"].buttons["帖子"].tap()
+        query.tap()
+        query.typeText("category")
+        app.buttons["search-submit"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["search-global-local-results"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["search-official-web"].firstMatch.exists)
+        let scope = app.textFields["search-forum-name"]
+        scope.tap()
+        scope.typeText("fixture")
+        app.buttons["search-submit"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["search-result-20260702"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["search-global-local-results"].firstMatch.exists)
+    }
+
+    @MainActor
     func testSearchCategoriesFilterRawPagesAndLocalHistoryRestoresDraftOnly() throws {
         let app = launchFixtureApp(extraArguments: ["-ui-testing-search-categories"])
         let entry = app.descendants(matching: .any)["home-search-entry"].firstMatch

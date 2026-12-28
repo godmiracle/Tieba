@@ -196,6 +196,8 @@ Debug 构建支持本地 Fixture，不访问真实账户或生产网络数据。
 
 ## 长期维护
 
+搜索重整：支持带“吧”后缀的精确查找、已验证吧内搜索、原始结果分类与明确区分本机全局历史；全站查询可进入 [百度贴吧官网搜索](https://tieba.baidu.com/mo/q/searchpage?page=index)。参考实现与验收边界见 [搜索体验修订](doc/search-reference-experience.md)。
+
 开发规则见 [AGENTS.md](AGENTS.md)，现状与验收优先级见 [路线图](doc/roadmap.md)，架构边界见 [架构](doc/architecture.md)，开发记录见 [变更记录](doc/changelog.md)。采用功能分支和 PR，真实接口/异常与本机数据安全优先。
 
 默认真机验证，不默认开启模拟器。统一复用 T7 的唯一项目 DerivedData、SourcePackages、测试报告目录；先检查磁盘空间，不足暂停，禁止为重试不断创建内置磁盘构建缓存或清理用户文件。
