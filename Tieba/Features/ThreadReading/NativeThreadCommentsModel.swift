@@ -16,6 +16,8 @@ final class NativeThreadCommentsModel: Identifiable {
     private(set) var isLoading = false
     private(set) var hasMore = true
     private(set) var errorMessage: String?
+    private(set) var paginationNotice: String?
+    private var consecutiveNoProgress = 0
     private var currentPage = 0
     @ObservationIgnored private var seen = Set<Int64>()
 
@@ -28,6 +30,7 @@ final class NativeThreadCommentsModel: Identifiable {
 
     func loadNext() async {
         guard !isLoading, hasMore, threadID > 0, postID > 0 else { return }
+        guard currentPage < Int(Int32.max) else { hasMore = false; return }
         let target = currentPage + 1
         isLoading = true
         errorMessage = nil
@@ -44,9 +47,15 @@ final class NativeThreadCommentsModel: Identifiable {
             comments.append(contentsOf: unique)
             currentPage = target
             hasLoaded = true
-            // Do not auto-request or keep loading duplicate-only / empty pages.
-            hasMore = !unique.isEmpty && (result.page.totalPage > 0
-                ? target < result.page.totalPage : result.page.hasMore)
+            // 只依据真实回复 ID 去重；缺子楼序号不影响有效回复。
+            // 服务端窗口可能重叠、甚至暂时没有新增数据，不应据此立刻截断后续页。
+            consecutiveNoProgress = unique.isEmpty ? consecutiveNoProgress + 1 : 0
+            let serverHasMore = result.page.totalPage > 0
+                ? target < result.page.totalPage : result.page.hasMore
+            hasMore = serverHasMore && consecutiveNoProgress < 2
+            // 仅允许用户手动翻页；两次无法前进则停止，避免异常游标反复请求。
+            paginationNotice = serverHasMore && !hasMore
+                ? "连续两页没有新增回复，已暂停翻页；已加载内容保留。" : nil
         } catch is CancellationError {
             // Closing a sheet cancels its task, and does not report a network error.
         } catch {

@@ -83,6 +83,7 @@ private struct ThreadListMediaPreview: View {
             switch item {
             case .image(let index):
                 ThreadImageGallery(images: media.images.map(\.galleryImage), index: index)
+                    .environment(\.readingThemeStore, readingThemeStore)
             case .video(let url):
                 ThreadVideoPlayerView(url: url)
             }

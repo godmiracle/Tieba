@@ -490,6 +490,15 @@ enum UITestingFixture {
                   request.postID == request.threadID * 10 + 1 else {
                 throw TiebaReadOnlyClientError.invalidResponse
             }
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-nested-sparse") {
+                let ids: [Int64] = request.page == 1 ? [301, 302] : request.page == 2 ? [302] : [303]
+                return .init(page: .init(pageSize: 2, currentPage: request.page, totalCount: 3,
+                                         totalPage: 3, hasMore: request.page < 3, hasPrevious: request.page > 1),
+                             comments: ids.map { id in
+                    .init(id: id, postID: request.postID, floor: 0, authorID: id,
+                          authorName: "测试评论者", createdAt: nil, fragments: [.text("楼中楼测试回复 \(id)")])
+                })
+            }
             if request.page == 2, await commentsState.failFirstSecondPage() {
                 throw TiebaReadOnlyClientError.httpStatus(503)
             }

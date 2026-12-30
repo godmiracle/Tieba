@@ -15,12 +15,20 @@ struct NativeThreadCommentsView: View {
                     ProgressView()
                         .accessibilityLabel("正在加载楼中楼")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if model.comments.isEmpty && model.errorMessage == nil {
+                } else if model.comments.isEmpty && model.errorMessage == nil && !model.hasMore && model.paginationNotice == nil {
                     ContentUnavailableView("暂无楼中楼回复", systemImage: "bubble.left.and.bubble.right")
                 } else {
                     List {
                         ForEach(model.comments) { comment in
                             NativeThreadCommentRow(comment: comment)
+                        }
+                        if model.comments.isEmpty && model.hasMore && model.errorMessage == nil && !model.isLoading {
+                            Text("本页没有回复，可继续加载下一页。")
+                                .foregroundStyle(theme.palette.secondaryText)
+                        }
+                        if let notice = model.paginationNotice {
+                            Label(notice, systemImage: "info.circle")
+                                .font(.footnote).foregroundStyle(theme.palette.secondaryText)
                         }
                         if let errorMessage = model.errorMessage {
                             Text(errorMessage).foregroundStyle(theme.palette.secondaryText)

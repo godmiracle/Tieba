@@ -27,6 +27,19 @@ struct ReadingThemeStoreTests {
     }
 
     @Test
+    func originalImagePreferenceIsOptInAndIndependentOfTheme() {
+        let defaults = makeDefaults()
+        let store = ReadingThemeStore(defaults: defaults)
+        #expect(!store.autoLoadOriginalImages)
+        store.setAutoLoadOriginalImages(true)
+        store.setTheme(.dark)
+        #expect(ReadingThemeStore(defaults: defaults).autoLoadOriginalImages)
+        store.setAutoLoadOriginalImages(false)
+        #expect(!ReadingThemeStore(defaults: defaults).autoLoadOriginalImages)
+        #expect(ReadingThemeStore(defaults: defaults).theme == .dark)
+    }
+
+    @Test
     func invalidStoredThemeFallsBackToLight() {
         let defaults = makeDefaults()
         defaults.set("invalid-theme", forKey: ReadingThemeStore.storageKey)

@@ -89,3 +89,9 @@
 - 精确代码/测试树 d7667b842d4920fce387cd6ef08f277b547e36ee，commit 345acd99127fe60718e01601163d8b8a8cd9eef9。iPhone 15 Pro Debug TEST BUILD SUCCEEDED；196/196 全部单元测试（37 suites）、3/3 实际入口 Mock UI，199/199，TEST EXECUTE SUCCEEDED。关于版本 6.306s、Stage2 自动锚点续读 37.405s、严格公开帖链接入口 18.507s。T7 结果 development-version-014117.xcresult；未启用模拟器，单位宿主及 UI 使用隔离 fixture，未执行真实账户写入或外发。
 - 同一源码正常签名 Release BUILD SUCCEEDED、codesign 严格验证通过，真实生成的 Info.plist 与指定 15 Pro 原位覆盖安装后设备查询均为 com.godmiracle.Tieba 0.1.0 (2)，最低 iOS 27.0。正常启动并精确查询目标 PID 成功。Release executable SHA-256 e7eafedca4910859059d0875c88dff38522d1959dac10c9c9899e370e3bde698。未清除用户资料、不触其他设备，不正式发布。
 - CI 静态检查：Debug/Release 项目配置一致、共享 scheme 实际完成 App/Unit/UI 构建、YAML main-only/queue:max/官方 SHA pin/read permission、bash -n、脚本 executable 100755，全部通过。尚未执行云端主线构建、生成或下载未签名 IPA；待合 main 后确认实际 Actions 结果，不把签名真机包或静态验证冒称云产物。
+
+## 0.1.2 (4) 开发候选（2026-12-31）
+
+- 改善楼中楼无新增页/缺少子楼序号的分页容错，保留正常回复与旧内容，限制连续无新增页。
+- 新增阅读设置“看图时自动加载原图”（默认关闭）；当前页独立加载真实原图，限制解码像素、切页释放、失败保留预览；图库真实展示限当前页和相邻页。
+- 保留原有手势、媒体分享保存、账号隔离、数据和最低 iOS 版本。未合并、未发布；编译与真机验收状态另见候选报告。

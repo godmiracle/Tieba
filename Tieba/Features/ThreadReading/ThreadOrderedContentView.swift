@@ -78,6 +78,7 @@ struct ThreadOrderedContentView: View {
         .fullScreenCover(item: $presentation) { item in
             switch item {
             case .images(let index): ThreadImageGallery(images: images, index: index)
+                    .environment(\.readingThemeStore, readingThemeStore)
             case .video(let url): ThreadVideoPlayerView(url: url)
             }
         }
