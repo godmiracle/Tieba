@@ -110,14 +110,22 @@ struct ReadingThemePalette {
 @Observable
 final class ReadingThemeStore {
     static let storageKey = "tieba.reading-theme"
+    static let autoOriginalStorageKey = "tieba.reading.auto-original-images"
 
     private let defaults: UserDefaults
     private(set) var theme: ReadingTheme
+    private(set) var autoLoadOriginalImages: Bool
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let storedValue = defaults.string(forKey: Self.storageKey)
         self.theme = ReadingTheme(rawValue: storedValue ?? "") ?? ReadingTheme.defaultTheme
+        self.autoLoadOriginalImages = defaults.bool(forKey: Self.autoOriginalStorageKey)
+    }
+
+    func setAutoLoadOriginalImages(_ enabled: Bool) {
+        autoLoadOriginalImages = enabled
+        defaults.set(enabled, forKey: Self.autoOriginalStorageKey)
     }
 
     func setTheme(_ theme: ReadingTheme) {

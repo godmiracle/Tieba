@@ -101,6 +101,14 @@ struct ProfileLibraryView: View {
                     }
                     .pickerStyle(.menu)
                     .accessibilityIdentifier("profile-reading-theme-picker")
+
+                    Toggle("看图时自动加载原图", isOn: Binding(
+                        get: { readingThemeStore.autoLoadOriginalImages },
+                        set: { readingThemeStore.setAutoLoadOriginalImages($0) }
+                    ))
+                    .accessibilityIdentifier("profile-auto-original-images")
+                    Text("仅打开大图且存在可确认的原图时加载当前页；失败时保留预览图。")
+                        .font(.footnote).foregroundStyle(theme.palette.secondaryText)
                 }
 
                 Section("关于") {

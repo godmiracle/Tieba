@@ -468,6 +468,7 @@ struct ThreadImageGallery: View {
     let images: [ThreadGalleryImage]
     @State var index: Int
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.readingThemeStore) private var readingThemeStore
     @State private var actions = GalleryOriginalActionsModel()
     @State private var actionTask: Task<Void, Never>?
     private var urls: [URL] { images.map(\.preview) }
@@ -477,18 +478,23 @@ struct ThreadImageGallery: View {
             Color.black.ignoresSafeArea()
             TabView(selection: $index) {
                 ForEach(Array(urls.enumerated()), id: \.offset) { offset, url in
-                    ThreadZoomImage(url: url, index: offset, isActive: index == offset, onDismiss: {
-                        guard index == offset else { return }
-                        dismiss()
-                    }, onPage: { delta in
-                        let target = offset + delta
-                        // The TabView may already have completed its own swipe.
-                        guard index == offset, urls.indices.contains(target) else { return }
-                        withAnimation(.easeInOut(duration: 0.22)) { index = target }
-                    }).contextMenu {
-                        originalMenu(for: offset)
-                    }.tag(offset)
-                    .accessibilityHidden(index != offset)
+                    Group {
+                        if ThreadGalleryDisplayPolicy.isNear(offset, current: index) {
+                            ThreadZoomImage(url: url, originalURL: ThreadGalleryDisplayPolicy.original(for: images[offset],
+                                enabled: readingThemeStore.autoLoadOriginalImages, isCurrent: index == offset),
+                                index: offset, isActive: index == offset, onDismiss: {
+                                guard index == offset else { return }
+                                dismiss()
+                            }, onPage: { delta in
+                                let target = offset + delta
+                                // The TabView may already have completed its own swipe.
+                                guard index == offset, urls.indices.contains(target) else { return }
+                                withAnimation(.easeInOut(duration: 0.22)) { index = target }
+                            }).contextMenu { originalMenu(for: offset) }
+                        } else {
+                            Color.black
+                        }
+                    }.tag(offset).accessibilityHidden(index != offset)
                 }
             }.tabViewStyle(.page(indexDisplayMode: .never))
             HStack {
@@ -564,6 +570,7 @@ struct ThreadImageGallery: View {
 
 private struct ThreadZoomImage: View {
     let url: URL
+    let originalURL: URL?
     let index: Int
     let isActive: Bool
     let onDismiss: () -> Void
@@ -579,7 +586,7 @@ private struct ThreadZoomImage: View {
 
     var body: some View {
         GeometryReader { geometry in
-            ThreadBoundedImage(url: url) { phase in
+            ThreadGalleryDisplayImage(preview: url, original: originalURL) { phase in
                 switch phase {
                 case .empty: ProgressView().tint(.white)
                 case .success(let image):

@@ -37,6 +37,19 @@ struct GalleryOriginalActionsTests {
         #expect(!ThreadGalleryImage.isTrustedOriginal(URL(string: "https://tiebapic.baidu.com:444/a")!))
     }
 
+    @Test func galleryDecodeWindowAndOriginalPolicy() {
+        let preview = URL(string: "https://tiebapic.baidu.com/preview.png")!
+        let item = ThreadGalleryImage(preview: preview, original: original)
+        #expect((0..<10).filter { ThreadGalleryDisplayPolicy.isNear($0, current: 5) } == [4, 5, 6])
+        #expect((0..<10).filter { ThreadGalleryDisplayPolicy.isNear($0, current: 0) } == [0, 1])
+        #expect(ThreadGalleryDisplayPolicy.original(for: item, enabled: true, isCurrent: true) == original)
+        #expect(ThreadGalleryDisplayPolicy.original(for: item, enabled: false, isCurrent: true) == nil)
+        #expect(ThreadGalleryDisplayPolicy.original(for: item, enabled: true, isCurrent: false) == nil)
+        #expect(ThreadGalleryDisplayPolicy.original(for: .init(preview: preview, original: nil), enabled: true, isCurrent: true) == nil)
+        #expect(ThreadGalleryDisplayPolicy.original(for: .init(preview: original, original: original), enabled: true, isCurrent: true) == nil)
+        #expect(ThreadGalleryDisplayPolicy.original(for: .init(preview: preview, original: URL(string: "https://evil.invalid/image.png")), enabled: true, isCurrent: true) == nil)
+    }
+
     @Test func serialSaveReportsPartialFailureAndUnavailable() async {
         let fake = OriginalActionFake(failingURL: other)
         let model = GalleryOriginalActionsModel(service: fake)
