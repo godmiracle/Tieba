@@ -9,6 +9,39 @@ struct HotTopic: Identifiable, Hashable, Sendable {
     let rank: Int
 }
 
+/// 只使用公开作者字段中明确提供的头像，不从昵称、帖子 ID 或账户信息推测身份。
+/// 百度开放文档说明 portrait 标识对应 himg.bdimg.com/sys/portrait/item/ 路径。
+nonisolated enum TiebaPublicPortrait {
+    static func url(_ raw: String?) -> URL? {
+        guard let raw else { return nil }
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.utf8.count <= 1024 else { return nil }
+        if var parts = URLComponents(string: value), let scheme = parts.scheme?.lowercased() {
+            let hosts: Set<String> = ["himg.bdimg.com", "tb.himg.baidu.com", "tiebapic.baidu.com", "imgsa.baidu.com", "imgsrc.baidu.com", "hiphotos.baidu.com"]
+            guard scheme == "http" || scheme == "https", let host = parts.host?.lowercased(), hosts.contains(host),
+                  parts.user == nil, parts.password == nil, parts.port == nil || parts.port == 443,
+                  parts.fragment == nil, !parts.path.isEmpty else { return nil }
+            parts.scheme = "https"; parts.port = nil
+            return parts.url
+        }
+        // 标识必须是单个安全路径段，只允许公开头像中常见的 ASCII 字符；不拼接任意路径或未知查询。
+        let pieces = value.split(separator: "?", omittingEmptySubsequences: false)
+        guard pieces.count <= 2, let token = pieces.first, (8...256).contains(token.utf8.count),
+              token.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45,46,95].contains($0) }),
+              token != ".", token != "..", token.utf8.contains(where: { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }) else { return nil }
+        var result = URLComponents()
+        result.scheme = "https"; result.host = "himg.bdimg.com"
+        result.path = "/sys/portrait/item/" + String(token)
+        if pieces.count == 2 {
+            let query = pieces[1]
+            guard query.hasPrefix("t="), (1...20).contains(query.dropFirst(2).utf8.count),
+                  query.dropFirst(2).utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+            result.queryItems = [.init(name: "t", value: String(query.dropFirst(2)))]
+        }
+        return result.url
+    }
+}
+
 struct ThreadSummary: Identifiable, Hashable, Sendable {
     let id: Int64
     let forumName: String

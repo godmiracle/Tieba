@@ -14,3 +14,7 @@
 `NativeThreadCommentsModel` 仅以服务端稳定 ID 和已验证父楼去重/关联，真实页码或已知总页数表示可继续读取。一次重叠或空页不视为末页，连续两次无新增才暂停；手动读取、取消及失败重试沿用现有服务。
 
 `ThreadGalleryDisplayPolicy` 将 SwiftUI 分页标签与实际图片解码窗口分离（当前及相邻页）；`ThreadGalleryDisplayImage` 保留预览，当前页根据 `ReadingThemeStore` 独立偏好选择已验证的原图；`ThreadGalleryOriginalDecoder` actor 复用 `ThreadOriginalImageStore` 的原文件边界，以 4096 长边的有界静态栅格呈现，原始文件由下载服务拥有并即时清理，分享/保存原图不使用缩放栅格。动画原图不静默降级为首帧；失败保留既有预览。切换/关闭取消原图任务、清理状态，不触及账户或相册授权。
+
+### 公开推荐流头像（0.1.3）
+
+`TiebaPublicPortrait` 只解析当前响应明确提供的 `ThreadInfo.author`（现有字段 18）内的 `User.portrait`（现有字段 5）。百度[公开文档](https://openauth.baidu.com/doc/doc.html)列出了 `https://himg.bdimg.com/sys/portrait/item/{portrait}` 的头像地址形式；只借鉴该公开头像规则，不使用文档中的认证接口。仅接受可信 HTTPS 图片主机或严格单一公开头像标识，拒绝任意外部主机、路径穿越、认证信息或未知查询。独立作者 ID 冲突时不显示头像，不从旧字段 8、昵称、帖子 ID 或账号信息推测；无可确认数据时默认占位。`ThreadPublicAvatar` 沿用既有有界等待图片组件，失败不阻塞首屏。未新增远端账号/用户查询、采集、写接口或用户身份逻辑。
