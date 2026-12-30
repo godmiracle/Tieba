@@ -10,14 +10,23 @@ final class GalleryOriginalActionsUITests: XCTestCase {
         app.tabBars.buttons["我的"].tap()
         let toggle = app.switches["profile-auto-original-images"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        for _ in 0..<4 where !toggle.isHittable { app.swipeUp() }
+        XCTAssertTrue(toggle.isHittable, "阅读开关应滚动至可见位置")
         let startedEnabled = (toggle.value as? String) == "1"
-        if !startedEnabled { toggle.tap() }
+        // iOS 27 的 Toggle 可访问区域覆盖整行，点击右端实际开关而不是标签中心。
+        func tapSwitch() { toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap() }
         defer {
             if !startedEnabled {
+                app.terminate(); app.launch()
                 app.tabBars.buttons["我的"].tap()
-                if toggle.waitForExistence(timeout: 4), (toggle.value as? String) == "1" { toggle.tap() }
+                if toggle.waitForExistence(timeout: 4) {
+                    for _ in 0..<4 where !toggle.isHittable { app.swipeUp() }
+                    if toggle.isHittable, (toggle.value as? String) == "1" { tapSwitch() }
+                }
             }
         }
+        if !startedEnabled { tapSwitch() }
+        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: toggle)], timeout: 5)
         app.tabBars.buttons["首页"].tap()
         let source = app.segmentedControls["home-content-source"]
         XCTAssertTrue(source.waitForExistence(timeout: 8)); source.buttons["热榜"].tap()
@@ -27,15 +36,14 @@ final class GalleryOriginalActionsUITests: XCTestCase {
         XCTAssertTrue(thumb.waitForExistence(timeout: 8)); thumb.tap()
         let loaded = app.staticTexts["thread-gallery-original-loaded"]
         let fallback = app.staticTexts["thread-gallery-original-fallback"]
-        XCTAssertTrue(loaded.waitForExistence(timeout: 8))
+        XCTAssertTrue(loaded.waitForExistence(timeout: 8), "当前页应显示原图状态；\(app.debugDescription)")
         app.swipeLeft()
         XCTAssertTrue(fallback.waitForExistence(timeout: 8))
         XCTAssertTrue(app.descendants(matching: .any)["thread-gallery-image-1"].firstMatch.exists)
         XCTAssertFalse(loaded.exists)
         app.buttons["thread-gallery-close"].tap()
         XCTAssertTrue(thumb.waitForExistence(timeout: 8))
-        // 返回首页后恢复原测试机偏好，不触及记录或账号。
-        app.navigationBars.buttons.firstMatch.tap()
+        // defer 重新打开隔离 fixture，恢复原测试机的阅读开关偏好。
     }
 
     @MainActor

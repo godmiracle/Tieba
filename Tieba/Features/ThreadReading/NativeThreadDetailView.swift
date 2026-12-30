@@ -471,6 +471,8 @@ struct ThreadImageGallery: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
     @State private var actions = GalleryOriginalActionsModel()
     @State private var actionTask: Task<Void, Never>?
+    @State private var originalStatusPage: Int?
+    @State private var originalStatus: ThreadGalleryOriginalStatus = .preview
     private var urls: [URL] { images.map(\.preview) }
 
     var body: some View {
@@ -482,7 +484,11 @@ struct ThreadImageGallery: View {
                         if ThreadGalleryDisplayPolicy.isNear(offset, current: index) {
                             ThreadZoomImage(url: url, originalURL: ThreadGalleryDisplayPolicy.original(for: images[offset],
                                 enabled: readingThemeStore.autoLoadOriginalImages, isCurrent: index == offset),
-                                index: offset, isActive: index == offset, onDismiss: {
+                                index: offset, isActive: index == offset, onOriginalStatus: { status in
+                                    guard index == offset else { return }
+                                    originalStatusPage = offset
+                                    originalStatus = status
+                                }, onDismiss: {
                                 guard index == offset else { return }
                                 dismiss()
                             }, onPage: { delta in
@@ -501,7 +507,13 @@ struct ThreadImageGallery: View {
                 Button("关闭", systemImage: "xmark") { dismiss() }
                     .accessibilityIdentifier("thread-gallery-close")
                 Spacer()
-                Text("\(index + 1) / \(urls.count)").accessibilityIdentifier("thread-gallery-index")
+                VStack(spacing: 3) {
+                    Text("\(index + 1) / \(urls.count)").accessibilityIdentifier("thread-gallery-index")
+                    if originalStatusPage == index, let title = originalStatus.title {
+                        Text(title).font(.caption)
+                            .accessibilityIdentifier(originalStatus.identifier)
+                    }
+                }
                 Menu {
                     originalMenu(for: index)
                 } label: {
@@ -573,6 +585,7 @@ private struct ThreadZoomImage: View {
     let originalURL: URL?
     let index: Int
     let isActive: Bool
+    let onOriginalStatus: (ThreadGalleryOriginalStatus) -> Void
     let onDismiss: () -> Void
     let onPage: (Int) -> Void
     @State private var scale: CGFloat = 1
@@ -586,7 +599,7 @@ private struct ThreadZoomImage: View {
 
     var body: some View {
         GeometryReader { geometry in
-            ThreadGalleryDisplayImage(preview: url, original: originalURL) { phase in
+            ThreadGalleryDisplayImage(preview: url, original: originalURL, onStatus: onOriginalStatus) { phase in
                 switch phase {
                 case .empty: ProgressView().tint(.white)
                 case .success(let image):

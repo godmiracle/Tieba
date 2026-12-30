@@ -37,33 +37,46 @@ actor ThreadGalleryOriginalDecoder {
 }
 
 /// 预览始终可独立显示。仅当前页主动获取真实原图；换页、关闭或关闭设置时取消任务并释放原图栅格。
+enum ThreadGalleryOriginalStatus: Equatable {
+    case preview, loading, loaded, fallback
+    var title: String? {
+        switch self {
+        case .preview: nil
+        case .loading: "正在加载原图"
+        case .loaded: "原图"
+        case .fallback: "原图加载失败 · 预览图"
+        }
+    }
+    var identifier: String {
+        switch self {
+        case .preview: "thread-gallery-original-preview"
+        case .loading: "thread-gallery-original-loading"
+        case .loaded: "thread-gallery-original-loaded"
+        case .fallback: "thread-gallery-original-fallback"
+        }
+    }
+}
+
 struct ThreadGalleryDisplayImage<Content: View>: View {
     let preview: URL
     let original: URL?
+    let onStatus: (ThreadGalleryOriginalStatus) -> Void
     @ViewBuilder let content: (ThreadImagePhase) -> Content
     @State private var raster: CGImage?
     @State private var loadedURL: URL?
-    @State private var failedURL: URL?
 
     var body: some View {
         Group {
             if let original, loadedURL == original, let raster {
                 content(.success(Image(decorative: raster, scale: 1)))
-                    .overlay(alignment: .bottom) {
-                        badge("原图", identifier: "thread-gallery-original-loaded")
-                    }
             } else {
                 ThreadBoundedImage(url: preview, content: content)
-                    .overlay(alignment: .bottom) {
-                        if let original, failedURL == original {
-                            badge("原图加载失败 · 预览图", identifier: "thread-gallery-original-fallback")
-                        }
-                    }
             }
         }
         .task(id: original) {
-            raster = nil; loadedURL = nil; failedURL = nil
-            guard let original else { return }
+            raster = nil; loadedURL = nil
+            guard let original else { onStatus(.preview); return }
+            onStatus(.loading)
             do {
                 #if DEBUG
                 let result: CGImage
@@ -81,18 +94,13 @@ struct ThreadGalleryDisplayImage<Content: View>: View {
                 #endif
                 try Task.checkCancellation()
                 raster = result; loadedURL = original
+                onStatus(.loaded)
             } catch {
                 guard !Task.isCancelled else { return }
-                failedURL = original
+                onStatus(.fallback)
             }
         }
-        .onDisappear { raster = nil; loadedURL = nil; failedURL = nil }
+        .onDisappear { raster = nil; loadedURL = nil }
     }
 
-    private func badge(_ title: String, identifier: String) -> some View {
-        Text(title).font(.caption).foregroundStyle(.white)
-            .padding(6).background(.black.opacity(0.65), in: Capsule())
-            .padding(.bottom, 12).accessibilityIdentifier(identifier)
-            .allowsHitTesting(false)
-    }
 }

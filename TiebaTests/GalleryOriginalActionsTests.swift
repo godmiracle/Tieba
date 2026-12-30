@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import SwiftProtobuf
+import UIKit
 @testable import Tieba
 
 @MainActor
@@ -48,6 +49,28 @@ struct GalleryOriginalActionsTests {
         #expect(ThreadGalleryDisplayPolicy.original(for: .init(preview: preview, original: nil), enabled: true, isCurrent: true) == nil)
         #expect(ThreadGalleryDisplayPolicy.original(for: .init(preview: original, original: original), enabled: true, isCurrent: true) == nil)
         #expect(ThreadGalleryDisplayPolicy.original(for: .init(preview: preview, original: URL(string: "https://evil.invalid/image.png")), enabled: true, isCurrent: true) == nil)
+    }
+
+    @Test func originalDecoderBoundsRasterAndRemovesTemporaryFile() async throws {
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 5000, height: 8), format: format).image { ctx in
+            UIColor.black.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 5000, height: 8))
+        }
+        let png = try #require(image.pngData())
+        let service = GalleryDecoderFixture(data: png)
+        let raster = try await ThreadGalleryOriginalDecoder(service: service).image(for: original)
+        #expect(raster.width == 4096)
+        let file = try #require(await service.downloaded)
+        #expect(!FileManager.default.fileExists(atPath: file.directory.path))
+    }
+
+    @Test func originalDecoderInvalidDataCleansTemporaryFile() async throws {
+        let service = GalleryDecoderFixture(data: Data([1,2,3]))
+        await #expect(throws: ThreadOriginalImageError.invalidImage) {
+            try await ThreadGalleryOriginalDecoder(service: service).image(for: original)
+        }
+        let file = try #require(await service.downloaded)
+        #expect(!FileManager.default.fileExists(atPath: file.directory.path))
     }
 
     @Test func serialSaveReportsPartialFailureAndUnavailable() async {
@@ -111,4 +134,22 @@ private actor OriginalActionFake: ThreadOriginalImageServing {
         if denied { throw ThreadOriginalImageError.permissionDenied }
     }
     func save(_ file: ThreadOriginalFile) async throws { savedCount += 1 }
+}
+
+/// 只提供合成文件，不进行真实下载或访问相册。
+private actor GalleryDecoderFixture: ThreadOriginalImageServing {
+    let data: Data
+    private(set) var downloaded: ThreadOriginalFile?
+    init(data: Data) { self.data = data }
+    func download(_ url: URL) async throws -> ThreadOriginalFile {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        let file = dir.appendingPathComponent("synthetic.png")
+        try data.write(to: file)
+        let result = ThreadOriginalFile(url: file, directory: dir)
+        downloaded = result
+        return result
+    }
+    func authorizeSaving() async throws { throw ThreadOriginalImageError.permissionDenied }
+    func save(_ file: ThreadOriginalFile) async throws { throw ThreadOriginalImageError.permissionDenied }
 }
