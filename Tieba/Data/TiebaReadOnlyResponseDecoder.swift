@@ -1335,6 +1335,11 @@ private extension ThreadSummary {
         let author = confirmedAuthor ?? fields.firstBytes(for: 8).flatMap { try? ProtoField.readAll(from: $0) }
         let authorName = author?.firstBytes(for: 4).flatMap { String(data: $0, encoding: .utf8) }
             ?? author?.firstBytes(for: 3).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        let rowAuthorID = fields.firstVarint(for: 56).flatMap { Int64(exactly: $0) }.flatMap { $0 > 0 ? $0 : nil }
+        let embeddedAuthorID = confirmedAuthor?.firstVarint(for: 2).flatMap { Int64(exactly: $0) }.flatMap { $0 > 0 ? $0 : nil }
+        let portrait = confirmedAuthor?.firstBytes(for: 5).flatMap { String(data: $0, encoding: .utf8) }
+        let avatar = (rowAuthorID != nil && embeddedAuthorID != nil && rowAuthorID != embeddedAuthorID)
+            ? nil : TiebaPublicPortrait.url(portrait)
         self.init(id: Int64(rawID),
                   forumName: fields.firstBytes(for: 28).flatMap { String(data: $0, encoding: .utf8) } ?? "",
                   forumID: fields.firstVarint(for: 27).flatMap { Int64(exactly: $0) }.flatMap { $0 > 0 ? $0 : nil },
@@ -1342,13 +1347,11 @@ private extension ThreadSummary {
                   summary: title.isEmpty ? "" : content,
                   authorName: authorName,
                   authorID: confirmedPublicAuthorIdentity(
-                    row: fields.firstVarint(for: 56).flatMap { Int64(exactly: $0) },
-                    // Only the confirmed ThreadInfo.author field 18 supplies identity;
-                    // older fallback field 8 is not evidence of account identity.
-                    // User.id is field 2, matching TBProtoUser and the pinned schema.
-                    embedded: confirmedAuthor?.firstVarint(for: 2).flatMap { Int64(exactly: $0) }
+                    row: rowAuthorID,
+                    // Only the confirmed ThreadInfo.author field 18 supplies identity.
+                    embedded: embeddedAuthorID
                   ),
-                  avatarURL: nil,
+                  avatarURL: avatar,
                   replyCount: Int(fields.firstVarint(for: 4) ?? 0),
                   agreeCount: Int(fields.firstVarint(for: 124) ?? 0),
                   createdAt: fields.firstVarint(for: 45).flatMap { TiebaReadingTime.date(fromUnixSeconds: TimeInterval($0)) },

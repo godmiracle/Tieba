@@ -8,6 +8,17 @@
 import XCTest
 
 final class TiebaUITests: XCTestCase {
+    @MainActor
+    func testHomepageDisplaysConfirmedPortraitAndFallback() throws {
+        let app = launchFixtureApp(extraArguments: ["-ui-testing-home-avatars"])
+        let first = app.descendants(matching: .any)["recommended-thread-row-20260729"].firstMatch
+        let second = app.descendants(matching: .any)["recommended-thread-row-20260730"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        XCTAssertTrue(first.label.contains("作者头像"), first.debugDescription)
+        XCTAssertTrue(second.label.contains("默认头像"), second.debugDescription)
+    }
+
 
     override func setUpWithError() throws {
         // Put setup code here. This method is called before the invocation of each test method in the class.

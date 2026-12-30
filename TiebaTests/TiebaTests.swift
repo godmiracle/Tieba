@@ -2383,6 +2383,32 @@ private final class FixtureNavigationDelegate: NSObject, WKNavigationDelegate {
 
 extension TiebaReadOnlyServiceTests {
     @Test
+    func publicPortraitOnlyAcceptsKnownSafeIdentifierOrCDN() {
+        #expect(TiebaPublicPortrait.url("public.1.aabbccdd.fixture_01")?.absoluteString == "https://himg.bdimg.com/sys/portrait/item/public.1.aabbccdd.fixture_01")
+        #expect(TiebaPublicPortrait.url("tb.1.fixture-01?t=123")?.absoluteString == "https://himg.bdimg.com/sys/portrait/item/tb.1.fixture-01?t=123")
+        #expect(TiebaPublicPortrait.url("http://himg.bdimg.com/sys/portrait/item/fixture-original.png")?.scheme == "https")
+        for value in ["", "../secret", "12345678/other", "public.1.aabbccdd?secret=value", "https://himg.bdimg.com.evil.invalid/avatar", "https://user@himg.bdimg.com/a", "https://himg.bdimg.com:444/a", "file:///etc/passwd", "https://example.invalid/avatar"] {
+            #expect(TiebaPublicPortrait.url(value) == nil)
+        }
+    }
+    @Test
+    func personalizedPageKeepsConfirmedAuthorPortraitAndRejectsConflictAndOldFallback() throws {
+        func row(id: UInt64, authorField: Int, rowAuthorID: UInt64, portrait: String?) -> Data {
+            let author = ProtoFixture.concat(ProtoFixture.varint(2, 42), ProtoFixture.string(4, "合成作者"),
+                                             portrait.map { ProtoFixture.string(5, $0) } ?? Data())
+            return ProtoFixture.concat(ProtoFixture.varint(1, id), ProtoFixture.string(3, "合成帖子"),
+                                      ProtoFixture.varint(56, rowAuthorID), ProtoFixture.message(authorField, author))
+        }
+        let body = ProtoFixture.message(2, ProtoFixture.concat(
+            ProtoFixture.message(2, row(id: 11, authorField: 18, rowAuthorID: 42, portrait: "fixture-avatar-01")),
+            ProtoFixture.message(2, row(id: 12, authorField: 18, rowAuthorID: 43, portrait: "fixture-avatar-01")),
+            ProtoFixture.message(2, row(id: 13, authorField: 8, rowAuthorID: 42, portrait: "fixture-avatar-01")),
+            ProtoFixture.message(2, row(id: 14, authorField: 18, rowAuthorID: 42, portrait: nil))))
+        let page = try TiebaReadOnlyResponseDecoder().decodePersonalizedPostPage(from: body, page: 1)
+        #expect(page.threads.map(\.id) == [11, 12, 13, 14])
+        #expect(page.threads.map(\.avatarURL) == [TiebaPublicPortrait.url("fixture-avatar-01"), nil, nil, nil])
+    }
+    @Test
     func personalizedPageDecoderMapsThreadsAndSkipsMalformedRows() throws {
         let firstTextFragment = ProtoFixture.concat(
             ProtoFixture.varint(1, 0),

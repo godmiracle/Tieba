@@ -479,6 +479,40 @@ private struct TopicStrip: View {
     }
 }
 
+private struct ThreadPublicAvatar: View {
+    let url: URL?
+    let placeholderColor: Color
+    var body: some View {
+        Group {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-fixtures"),
+               ProcessInfo.processInfo.arguments.contains("-ui-testing-home-avatars") {
+                if url?.path.hasSuffix("fixture-avatar-01") == true {
+                    Image(systemName: "person.crop.circle.badge.checkmark").resizable().scaledToFill()
+                        .foregroundStyle(.blue).accessibilityLabel("作者头像")
+                } else { placeholder }
+            } else { imageContent }
+            #else
+            imageContent
+            #endif
+        }
+    }
+    @ViewBuilder private var imageContent: some View {
+        if let url {
+            // 保留原首页图片加载路径；地址缺失/错误/超时使用稳定占位。
+            ThreadBoundedImage(url: url) { phase in
+                if case .success(let image) = phase {
+                    image.resizable().scaledToFill().accessibilityLabel("作者头像")
+                } else { placeholder }
+            }
+        } else { placeholder }
+    }
+    private var placeholder: some View {
+        Image(systemName: "person.crop.circle.fill").resizable()
+            .foregroundStyle(placeholderColor).accessibilityLabel("默认头像")
+    }
+}
+
 private struct ThreadRow: View {
     @Environment(\.readingThemeStore) private var readingThemeStore
     let thread: ThreadSummary
@@ -488,17 +522,9 @@ private struct ThreadRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                AsyncImage(url: thread.avatarURL) { image in
-                    image
-                        .resizable()
-                        .scaledToFill()
-                } placeholder: {
-                    Image(systemName: "person.crop.circle.fill")
-                        .resizable()
-                        .foregroundStyle(palette.tertiaryText)
-                }
-                .frame(width: 28, height: 28)
-                .clipShape(.circle)
+                ThreadPublicAvatar(url: thread.avatarURL, placeholderColor: palette.tertiaryText)
+                    .frame(width: 28, height: 28)
+                    .clipShape(.circle)
 
                 Text(thread.forumName + "吧")
                     .font(.subheadline.weight(.semibold))

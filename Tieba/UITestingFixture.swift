@@ -261,7 +261,8 @@ enum UITestingFixture {
                 title: "UI 测试推荐帖 \(offset + 1)",
                 summary: "固定推荐样本。",
                 authorName: "推荐用户",
-                avatarURL: nil,
+                avatarURL: ProcessInfo.processInfo.arguments.contains("-ui-testing-home-avatars") && offset == 0
+                    ? TiebaPublicPortrait.url("fixture-avatar-01") : nil,
                 replyCount: 2,
                 agreeCount: 3,
                 createdAt: .now
